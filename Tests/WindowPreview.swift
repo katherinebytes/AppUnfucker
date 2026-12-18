@@ -10,6 +10,10 @@ struct Preview {
         window.backgroundColor = .clear
         window.isOpaque = false
         panel.slider.change = { [weak panel] in panel?.update($0) }
+        precondition(panel.slider.current == .recommended)
+        precondition(Level.recommended.signs && Level.recommended.permissions && !Level.recommended.isUltra)
+        precondition(Level.recommended.shortcut == "⌘3")
+        precondition(abs(panel.recommendation.frame.midX - panel.slider.frame.minX - panel.slider.position(.recommended)) < 0.01)
         for level in Level.allCases {
             panel.update(level)
             precondition(panel.slider.level(at: panel.slider.position(level)) == level)
@@ -19,12 +23,13 @@ struct Preview {
             let previous = Level.allCases[max(0, level.rawValue - 1)]
             precondition(panel.slider.accessibilityPerformDecrement() && panel.slider.current == previous)
             panel.update(level)
-            let last = panel.modeLabels.last!
-            let tag = last.tag
-            last.performClick(nil)
-            precondition(panel.slider.current.rawValue == tag)
+            panel.recommendation.performClick(nil)
+            precondition(panel.slider.current == .recommended)
             for (bare, script) in [(true,true), (true,false), (false,true), (false,false)] {
                 panel.update(level, bare: bare, script: script)
+                precondition(panel.selection.stringValue == "\(level.title)  \(level.shortcut)")
+                precondition(panel.recommendation.frame.maxY < panel.purpose.frame.minY)
+                precondition(panel.purpose.frame.maxX < panel.selection.frame.minX)
                 let rows = panel.rows.filter { !$0.isHidden }
                 precondition(rows.count == level.actions(bare:bare, script:script).count)
                 let tip = bare && level == .really ? "Standalone files have no app state to reset." : level.tip
@@ -47,6 +52,8 @@ struct Preview {
         }
         panel.traffic[2].performClick(nil)
         precondition(abs(panel.frame.width - RepairView.size.width * 1.5) <= 1, "Zoomed panel \(panel.frame.size)")
+        panel.recommendation.performClick(nil)
+        precondition(panel.slider.current == .recommended)
         panel.update(.light)
         precondition(abs(panel.bounds.width - RepairView.size.width) < 0.01 && abs(panel.bounds.height - RepairView.size.height) < 0.01, "Panel bounds \(panel.bounds.size)")
         panel.traffic[2].performClick(nil)

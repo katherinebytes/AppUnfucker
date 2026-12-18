@@ -62,10 +62,10 @@ final class Light: NSButton {
 final class ModeSlider: NSSlider {
     static let last = Level.allCases.count - 1
     var change: ((Level) -> Void)?
-    var current: Level = .really {
+    var current: Level = .recommended {
         didSet {
             integerValue = current.rawValue
-            setAccessibilityValueDescription(current.title)
+            setAccessibilityValueDescription(current.title + (current == .recommended ? ", recommended" : ""))
             needsDisplay = true
         }
     }
@@ -87,8 +87,10 @@ final class ModeSlider: NSSlider {
         NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: x, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
         for item in Level.allCases {
             let tick = position(item)
-            NSColor.white.withAlphaComponent(0.64).setFill()
-            NSBezierPath(ovalIn: .init(x: tick-1.5, y: 12, width: 3, height: 3)).fill()
+            let standard = item == .recommended
+            let radius: CGFloat = standard ? 2.5 : 1.5
+            (standard ? Recommendation.tint : NSColor.white.withAlphaComponent(0.64)).setFill()
+            NSBezierPath(ovalIn: .init(x: tick-radius, y: 13.5-radius, width: radius*2, height: radius*2)).fill()
         }
         NSColor(hex: 0xe0e3e4).setFill()
         NSBezierPath(roundedRect: NSRect(x: x-11.8, y: 4, width: 23.6, height: 19), xRadius: 10, yRadius: 10).fill()
@@ -129,6 +131,25 @@ final class ModeSlider: NSSlider {
     }
 }
 
+final class Recommendation: NSButton {
+    static let tint = NSColor(hex: 0x89dfc2)
+    override var isFlipped: Bool { true }
+    override func draw(_ rect: NSRect) {
+        let colour = isHighlighted ? NSColor.white : Self.tint
+        let pointer = NSBezierPath()
+        pointer.move(to: .init(x: bounds.midX, y: 0.5))
+        pointer.line(to: .init(x: bounds.midX - 4, y: 5))
+        pointer.line(to: .init(x: bounds.midX + 4, y: 5))
+        pointer.close()
+        colour.setFill()
+        pointer.fill()
+        let attrs: [NSAttributedString.Key:Any] = [.font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+                                                  .foregroundColor: colour]
+        let width = title.size(withAttributes: attrs).width
+        title.draw(at: .init(x: bounds.midX - width / 2, y: 5.5), withAttributes: attrs)
+    }
+}
+
 final class RepairView: NSView {
     static let size = NSSize(width: 399, height: 273)
     let slider = ModeSlider(frame: .init(x: 18.5, y: 52.5, width: 362, height: 25))
@@ -138,10 +159,10 @@ final class RepairView: NSView {
     var handleFiles: (([URL]) -> Void)?
     var heading = NSTextField()
     var rows = [NSTextField]()
-    var modeLabels = [NSButton]()
+    let recommendation = Recommendation()
     var tips = [NSTextField]()
-    private var purpose = NSTextField()
-    private var key = NSTextField()
+    private(set) var purpose = NSTextField()
+    private(set) var selection = NSTextField()
     private var zoom: CGFloat = 1
     private var panelSize = RepairView.size
     var dropHover = false { didSet { needsDisplay = true } }
@@ -168,18 +189,19 @@ final class RepairView: NSView {
         slider.setAccessibilityLabel("Repair level")
         slider.toolTip = "Drag or use the arrow keys. The Mode menu lists all eight levels."
         addSubview(slider)
-        for i in 0..<3 {
-            let button = NSButton(frame: .init(x: 18.5 + CGFloat(i)*120.5, y: 77, width: 121, height: 16))
-            button.isBordered = false
-            button.alignment = [.left, .center, .right][i]
-            button.target = self
-            button.action = #selector(labelClicked(_:))
-            modeLabels.append(button)
-            addSubview(button)
-        }
+        let standard = Level.recommended
+        let centre = slider.frame.minX + slider.position(standard)
+        recommendation.frame = NSRect(x: centre - 52, y: slider.frame.maxY, width: 104, height: 22)
+        recommendation.isBordered = false
+        recommendation.title = "Recommended"
+        recommendation.toolTip = "\(standard.purpose) (\(standard.shortcut))"
+        recommendation.setAccessibilityLabel("Select recommended level, \(standard.title)")
+        recommendation.target = self
+        recommendation.action = #selector(selectRecommended)
+        addSubview(recommendation)
         purpose = label("", 18.5, 103, 318, 15.5, 0xe4eaec, .semibold)
-        key = label("", 340, 105, 44, 12.5, 0xb6c4c8, .medium)
-        key.alignment = .right
+        selection = label("", 260, 105.5, 124, 12.5, 0xb6c4c8, .medium)
+        selection.alignment = .right
         for i in 0..<9 {
             rows.append(label("", 18.5, 126 + CGFloat(i)*18.5, 366, 13.75, 0xffffff))
         }
@@ -196,7 +218,7 @@ final class RepairView: NSView {
         }
         pick.toolTip = "Choose an application or executable (⌘O)"
         repair.toolTip = "Review the changes first (⌘Return)"
-        update(.really)
+        update(.recommended)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -212,18 +234,11 @@ final class RepairView: NSView {
     }
     func update(_ level: Level, bare: Bool = false, script: Bool = false) {
         slider.current = level
-        let start = max(0, min(Level.allCases.count - 3, level.rawValue - 1))
-        let highlight = level == .ultraPlusPlus ? 0xff8c9c : level == .ultraPlus ? 0x4be3d3 : level == .ultra ? 0xd695ff : 0x8abaff
-        for (index, button) in modeLabels.enumerated() {
-            let item = Level.allCases[start + index]
-            button.tag = item.rawValue
-            button.title = item.title
-            button.toolTip = "\(item.purpose) (\(item.shortcut))"
-            button.font = .systemFont(ofSize: 12, weight: item == level ? .bold : .regular)
-            button.contentTintColor = NSColor(hex: item == level ? highlight : 0xc2cdcf)
-        }
-        key.stringValue = level.shortcut
         purpose.stringValue = level.purpose
+        selection.stringValue = "\(level.title)  \(level.shortcut)"
+        selection.sizeToFit()
+        selection.frame.origin.x = slider.frame.maxX + 2 - selection.frame.width
+        purpose.frame.size.width = selection.frame.minX - purpose.frame.minX - 6
         let actions = level.actions(bare: bare, script: script)
         let colours = [0xfaff78, 0xffae66, 0xff8177, 0xff8177, 0xd6a6ff, 0xd6a6ff, 0x62ddce, 0x62ddce, 0xff8c9c]
         for (index, row) in rows.enumerated() {
@@ -271,9 +286,7 @@ final class RepairView: NSView {
         bounds = .init(origin: .zero, size: panelSize)
         needsDisplay = true
     }
-    @objc private func labelClicked(_ sender: NSButton) {
-        if let level = Level(rawValue: sender.tag) { slider.change?(level) }
-    }
+    @objc private func selectRecommended() { slider.change?(.recommended) }
     @objc private func windowAction(_ sender: NSButton) {
         guard let window, window.attachedSheet == nil else { return }
         switch sender.tag {

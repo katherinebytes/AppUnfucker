@@ -3,6 +3,8 @@ import Foundation
 enum Level: Int, CaseIterable {
     case check, light, permissionsOnly, normal, really, ultra, ultraPlus, ultraPlusPlus
 
+    static let recommended = Level.really
+
     var title: String {
         ["Check only", "Lightly Fucked", "Permissions", "Fucked", "REALLY Fucked", "Ultra", "Ultra+", "Ultra++"][rawValue]
     }

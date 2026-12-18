@@ -6,7 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let window = RepairWindow(contentRect: .init(origin:.zero, size:RepairView.size),
                               styleMask: [.borderless, .miniaturizable], backing:.buffered, defer:false)
     var target: Target?
-    var mode = Level.really
+    var mode = Level.recommended
     var busy = false
     var runItem: NSMenuItem?
     let modes = NSMenu(title:"Mode")
@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.slider.change = { [weak self] in self?.select($0) }
         panel.handleFiles = { [weak self] in self?.receive($0) }
         makeMenu()
-        select(.really)
+        select(.recommended)
         NSApp.servicesProvider = self
     }
 
@@ -84,7 +84,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle:"Select All", action:#selector(NSText.selectAll(_:)), keyEquivalent:"a")
         add(modes)
         for level in Level.allCases {
-            action(modes, level.title + " — " + level.purpose, #selector(changeMode(_:)), level.key)
+            let suffix = level == .recommended ? " (Recommended)" : ""
+            action(modes, level.title + " — " + level.purpose + suffix, #selector(changeMode(_:)), level.key)
             modes.items.last?.tag = level.rawValue
         }
         let help = NSMenu(title: "Help")

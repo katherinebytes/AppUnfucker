@@ -20,7 +20,9 @@ A binary that’s lost its execute bit might show up as a document in Finder. Us
 
 ## How fucked is it?
 
-Drag the slider, use the arrow keys or open the Mode menu. If you have no idea what’s wrong, start with **Check only**. It leaves the file alone.
+Click **Recommended** under the slider or press **⌘3** for the usual signing and permissions fix. That’s where the slider starts. To see what’s wrong before changing anything, press **⌘0**.
+
+Drag the slider, use the arrow keys or open the Mode menu to pick a different level.
 
 | Level | What it does |
 | --- | --- |
