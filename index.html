@@ -712,8 +712,8 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   buffer.height = 144
   const ink = buffer.getContext('2d')
   const control = interactive && document.getElementById('level')
-  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra']
-  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing']
+  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra', 'Ultra+']
+  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing', 'sunglasses-wearing, crowned']
   const black = '#230f1e', plum = '#4a1b2e', berry = '#803347'
   const red = '#b85455', blush = '#ed9173', cream = '#ffe5b3'
   const flakes = []
@@ -878,7 +878,18 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       dot(62+Math.sin(y*.25)*2,49-y,3,2,blush)
     }
     const blink = seconds%5>4.82
-    if (level===3) {
+    if (level>=3) {
+      if (level===4) {
+        const aqua = '#5fe4cf'
+        dot(112,12,32,6,aqua)
+        dot(112,17,32,2,plum)
+        for (const x of [112,125,138]) {
+          dot(x,8,6,4,aqua)
+          dot(x+2,5,2,3,aqua)
+          dot(x+1,3,4,3,cream)
+          dot(x+2,13,2,2,plum)
+        }
+      }
       dot(108,41,40,3)
       for (const x of [110,131]) {
         dot(x,44,15,5)
@@ -1058,7 +1069,7 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
         <p>Fix Mac apps and executables that won’t open.</p>
         <div class="sample">
           <label for="level">Preview</label>
-          <input type="range" min="0" max="3" value="0" step="1" id="level" aria-label="Preview repair level">
+          <input type="range" min="0" max="4" value="0" step="1" id="level" aria-label="Preview repair level">
           <output for="level">Lightly Fucked</output>
         </div>
       </div>
@@ -1087,6 +1098,7 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
           <li><h3>Finder</h3><p>Right-click an executable and pick Open With → App Unfucker. For an app, use Services → Open in App Unfucker.</p></li>
           <li><h3>Unfuck</h3><p>Pick a level and review the changes. Only use it on files you trust. Find the original in File → Show Repairs in Finder.</p></li>
           <li><h3>Ultra</h3><p>Press ⌘4 to check compatibility and fix broken helpers. It can’t replace missing code or make a Windows build run on a Mac.</p></li>
+          <li><h3>Ultra+</h3><p>Press ⌘5 to remove quarantine from a trusted download. You’ll need to confirm, and Gatekeeper has to accept the repaired copy. The backup keeps its marker.</p></li>
         </ul>
       </section>
     </main>

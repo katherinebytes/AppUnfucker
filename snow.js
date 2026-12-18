@@ -421,8 +421,8 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   buffer.height = 144
   const ink = buffer.getContext('2d')
   const control = interactive && document.getElementById('level')
-  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra']
-  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing']
+  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra', 'Ultra+']
+  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing', 'sunglasses-wearing, crowned']
   const black = '#230f1e', plum = '#4a1b2e', berry = '#803347'
   const red = '#b85455', blush = '#ed9173', cream = '#ffe5b3'
   const flakes = []
@@ -587,7 +587,18 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       dot(62+Math.sin(y*.25)*2,49-y,3,2,blush)
     }
     const blink = seconds%5>4.82
-    if (level===3) {
+    if (level>=3) {
+      if (level===4) {
+        const aqua = '#5fe4cf'
+        dot(112,12,32,6,aqua)
+        dot(112,17,32,2,plum)
+        for (const x of [112,125,138]) {
+          dot(x,8,6,4,aqua)
+          dot(x+2,5,2,3,aqua)
+          dot(x+1,3,4,3,cream)
+          dot(x+2,13,2,2,plum)
+        }
+      }
       dot(108,41,40,3)
       for (const x of [110,131]) {
         dot(x,44,15,5)
