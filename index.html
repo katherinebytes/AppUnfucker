@@ -242,7 +242,7 @@ a:hover { text-decoration: underline; }
 .controls li p { grid-column: 2 / -1; }
 .sample {
   display: grid;
-  grid-template-columns: max-content minmax(80px, 210px) 14ch;
+  grid-template-columns: max-content minmax(80px, 1fr) 14ch;
   align-items: center;
   gap: 12px;
   color: var(--accent);
@@ -251,7 +251,14 @@ a:hover { text-decoration: underline; }
 .sample input { cursor: pointer; margin: 0; width: 100%; min-width: 0; height: 26px; accent-color: var(--accent); }
 .sample input:focus-visible { outline: 2px solid; outline-offset: 4px; }
 .sample output { text-align: end; }
-.title { min-width: 0; }
+#level-note { min-width: 0; grid-column: 1 / -1; color: var(--muted); font-size: .875rem; min-height: 3.1em; }
+@media (max-width: 1060px) {
+  #level-note { min-height: 4.65em; }
+}
+@media (max-width: 420px) {
+  #level-note { min-height: 6.2em; }
+}
+.title { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .preview a, .project-list p a { white-space: normal; }
 @media (max-width: 880px) {
   .sample { grid-template-columns: 1fr auto; gap: 6px; }
@@ -712,8 +719,16 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   buffer.height = 144
   const ink = buffer.getContext('2d')
   const control = interactive && document.getElementById('level')
-  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra', 'Ultra+']
-  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing', 'sunglasses-wearing, crowned']
+  const levels = [
+    ['Check only', '⌘0 · Check what’s wrong and read the last matching crash report. Leave the file alone.', 'Mac in reading glasses'],
+    ['Lightly Fucked', '⌘1 · Clear Finder info and resource forks that can stop code signing.', 'sad Mac'],
+    ['Permissions', '⌘P · Restore execute permissions for the app and its helpers. Leave signatures alone.', 'puzzled Mac'],
+    ['Fucked', '⌘2 · Clean up Finder metadata, sign unsigned code and fix broken ad hoc signatures.', 'straight-faced Mac'],
+    ['REALLY Fucked', '⌘3 · Fix signing and permissions. Choose whether to reset saved state, caches and privacy.', 'happy Mac'],
+    ['Ultra', '⌘4 · Check CPU, macOS and libraries. Repair embedded helpers and script headers.', 'Mac in sunglasses'],
+    ['Ultra+', '⌘5 · Run Ultra and remove quarantine if you confirm and Gatekeeper approves.', 'Mac in sunglasses and a turquoise crown'],
+    ['Ultra++', '⌘6 · Run Ultra+, repair framework links and scripts, trace libraries and check the last crash.', 'Mac with pink sunglasses and a crown']
+  ]
   const black = '#230f1e', plum = '#4a1b2e', berry = '#803347'
   const red = '#b85455', blush = '#ed9173', cream = '#ffe5b3'
   const flakes = []
@@ -878,9 +893,9 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       dot(62+Math.sin(y*.25)*2,49-y,3,2,blush)
     }
     const blink = seconds%5>4.82
-    if (level>=3) {
-      if (level===4) {
-        const aqua = '#5fe4cf'
+    if (level>=5) {
+      if (level>=6) {
+        const aqua = level===7 ? '#ff8298' : '#5fe4cf'
         dot(112,12,32,6,aqua)
         dot(112,17,32,2,plum)
         for (const x of [112,125,138]) {
@@ -892,9 +907,13 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       }
       dot(108,41,40,3)
       for (const x of [110,131]) {
-        dot(x,44,15,5)
+        dot(x,44,15,5,level===7 ? '#ff8298' : cream)
         dot(x+2,49,11,2)
         dot(x+4,44,3,3,red)
+        if (level===7) {
+          dot(x+6,44,2,6,black)
+          dot(x+4,46,6,2,black)
+        }
       }
       for (const [x,y] of [[77,31],[186,20],[194,57],[67,52]]) {
         const w = Math.round(2+Math.sin(seconds*4+x))
@@ -905,10 +924,22 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       for (const x of [116,136]) dot(x,blink?47:41,4,blink?2:8)
     }
     if (level===0) {
+      for (const x of [110,130]) {
+        dot(x,38,16,2)
+        dot(x,50,16,2)
+        dot(x,40,2,10)
+        dot(x+14,40,2,10)
+      }
+      dot(126,43,4,2)
+      dot(121,58,14,2)
+    } else if (level===1) {
       dot(121,56,14,3)
       dot(118,59,3,4)
       dot(135,59,3,4)
-    } else if (level===1) dot(119,58,18,3)
+    } else if (level===2) {
+      dot(115,36,7,2)
+      for (let i=0;i<5;i++) dot(118+4*i,60-i,4,3)
+    } else if (level===3) dot(119,58,18,3)
     else {
       dot(119,56,3,4)
       dot(134,56,3,4)
@@ -917,9 +948,11 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   }
   function update() {
     level = Number(control.value)
-    control.setAttribute('aria-valuetext', titles[level])
-    document.querySelector('output[for="level"]').value = titles[level]
-    canvas.setAttribute('aria-label', 'A '+looks[level]+' Mac on a workbench in a snowy mountain workshop')
+    const [title, note, look] = levels[level]
+    control.setAttribute('aria-valuetext', title)
+    document.querySelector('output[for="level"]').value = title
+    document.getElementById('level-note').textContent = note
+    canvas.setAttribute('aria-label', 'A '+look+' on a workbench in a snowy mountain workshop')
     draw(time)
   }
   repaint()
@@ -1069,12 +1102,13 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
         <p>Fix Mac apps and executables that won’t open.</p>
         <div class="sample">
           <label for="level">Preview</label>
-          <input type="range" min="0" max="4" value="0" step="1" id="level" aria-label="Preview repair level">
-          <output for="level">Lightly Fucked</output>
+          <input type="range" min="0" max="7" value="0" aria-describedby="level-note" step="1" id="level" aria-label="Preview repair level">
+          <output for="level">Check only</output>
+          <p id="level-note">⌘0 · Check what’s wrong and read the last matching crash report. Leave the file alone.</p>
         </div>
       </div>
       <figure class="winter">
-        <canvas id="winter-scene" width="264" height="144" role="img" aria-label="A sad Mac on a workbench in a snowy mountain workshop"></canvas>
+        <canvas id="winter-scene" width="264" height="144" role="img" aria-label="A Mac in reading glasses on a workbench in a snowy mountain workshop"></canvas>
       </figure>
     </header>
     <script>mountPortfolio()</script>
@@ -1096,9 +1130,10 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
         <h2 id="how">Use it</h2>
         <ul class="project-list">
           <li><h3>Finder</h3><p>Right-click an executable and pick Open With → App Unfucker. For an app, use Services → Open in App Unfucker.</p></li>
-          <li><h3>Unfuck</h3><p>Pick a level and review the changes. Only use it on files you trust. Find the original in File → Show Repairs in Finder.</p></li>
-          <li><h3>Ultra</h3><p>Press ⌘4 to check compatibility and fix broken helpers. It can’t replace missing code or make a Windows build run on a Mac.</p></li>
-          <li><h3>Ultra+</h3><p>Press ⌘5 to remove quarantine from a trusted download. You’ll need to confirm, and Gatekeeper has to accept the repaired copy. The backup keeps its marker.</p></li>
+          <li><h3>Unfuck</h3><p>Pick a level and review the changes. Only use it on files you trust. File → Show Repairs in Finder opens the backups.</p></li>
+          <li><h3>Ultra</h3><p>⌘4 checks compatibility, fixes broken helpers and updates Finder’s app list.</p></li>
+          <li><h3>Ultra+</h3><p>⌘5 adds quarantine removal for trusted downloads. Both Ultra+ and Ultra++ need your confirmation and Gatekeeper’s approval.</p></li>
+          <li><h3>Ultra++</h3><p>⌘6 traces nested libraries, checks the last crash and repairs missing framework links and broken scripts. It tells you what still needs fixing.</p></li>
         </ul>
       </section>
     </main>

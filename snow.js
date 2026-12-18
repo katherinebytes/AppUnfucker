@@ -421,8 +421,16 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   buffer.height = 144
   const ink = buffer.getContext('2d')
   const control = interactive && document.getElementById('level')
-  const titles = ['Lightly Fucked', 'Fucked', 'REALLY Fucked', 'Ultra', 'Ultra+']
-  const looks = ['sad', 'puzzled', 'happy', 'sunglasses-wearing', 'sunglasses-wearing, crowned']
+  const levels = [
+    ['Check only', '⌘0 · Check what’s wrong and read the last matching crash report. Leave the file alone.', 'Mac in reading glasses'],
+    ['Lightly Fucked', '⌘1 · Clear Finder info and resource forks that can stop code signing.', 'sad Mac'],
+    ['Permissions', '⌘P · Restore execute permissions for the app and its helpers. Leave signatures alone.', 'puzzled Mac'],
+    ['Fucked', '⌘2 · Clean up Finder metadata, sign unsigned code and fix broken ad hoc signatures.', 'straight-faced Mac'],
+    ['REALLY Fucked', '⌘3 · Fix signing and permissions. Choose whether to reset saved state, caches and privacy.', 'happy Mac'],
+    ['Ultra', '⌘4 · Check CPU, macOS and libraries. Repair embedded helpers and script headers.', 'Mac in sunglasses'],
+    ['Ultra+', '⌘5 · Run Ultra and remove quarantine if you confirm and Gatekeeper approves.', 'Mac in sunglasses and a turquoise crown'],
+    ['Ultra++', '⌘6 · Run Ultra+, repair framework links and scripts, trace libraries and check the last crash.', 'Mac with pink sunglasses and a crown']
+  ]
   const black = '#230f1e', plum = '#4a1b2e', berry = '#803347'
   const red = '#b85455', blush = '#ed9173', cream = '#ffe5b3'
   const flakes = []
@@ -587,9 +595,9 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       dot(62+Math.sin(y*.25)*2,49-y,3,2,blush)
     }
     const blink = seconds%5>4.82
-    if (level>=3) {
-      if (level===4) {
-        const aqua = '#5fe4cf'
+    if (level>=5) {
+      if (level>=6) {
+        const aqua = level===7 ? '#ff8298' : '#5fe4cf'
         dot(112,12,32,6,aqua)
         dot(112,17,32,2,plum)
         for (const x of [112,125,138]) {
@@ -601,9 +609,13 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       }
       dot(108,41,40,3)
       for (const x of [110,131]) {
-        dot(x,44,15,5)
+        dot(x,44,15,5,level===7 ? '#ff8298' : cream)
         dot(x+2,49,11,2)
         dot(x+4,44,3,3,red)
+        if (level===7) {
+          dot(x+6,44,2,6,black)
+          dot(x+4,46,6,2,black)
+        }
       }
       for (const [x,y] of [[77,31],[186,20],[194,57],[67,52]]) {
         const w = Math.round(2+Math.sin(seconds*4+x))
@@ -614,10 +626,22 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
       for (const x of [116,136]) dot(x,blink?47:41,4,blink?2:8)
     }
     if (level===0) {
+      for (const x of [110,130]) {
+        dot(x,38,16,2)
+        dot(x,50,16,2)
+        dot(x,40,2,10)
+        dot(x+14,40,2,10)
+      }
+      dot(126,43,4,2)
+      dot(121,58,14,2)
+    } else if (level===1) {
       dot(121,56,14,3)
       dot(118,59,3,4)
       dot(135,59,3,4)
-    } else if (level===1) dot(119,58,18,3)
+    } else if (level===2) {
+      dot(115,36,7,2)
+      for (let i=0;i<5;i++) dot(118+4*i,60-i,4,3)
+    } else if (level===3) dot(119,58,18,3)
     else {
       dot(119,56,3,4)
       dot(134,56,3,4)
@@ -626,9 +650,11 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   }
   function update() {
     level = Number(control.value)
-    control.setAttribute('aria-valuetext', titles[level])
-    document.querySelector('output[for="level"]').value = titles[level]
-    canvas.setAttribute('aria-label', 'A '+looks[level]+' Mac on a workbench in a snowy mountain workshop')
+    const [title, note, look] = levels[level]
+    control.setAttribute('aria-valuetext', title)
+    document.querySelector('output[for="level"]').value = title
+    document.getElementById('level-note').textContent = note
+    canvas.setAttribute('aria-label', 'A '+look+' on a workbench in a snowy mountain workshop')
     draw(time)
   }
   repaint()
