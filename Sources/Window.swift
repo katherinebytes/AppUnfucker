@@ -74,7 +74,7 @@ final class ModeSlider: NSSlider {
         let track = NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: bounds.width, height: 7), xRadius: 3.5, yRadius: 3.5)
         NSColor(hex: 0x525d62).setFill()
         track.fill()
-        NSColor(hex: current == .ultra ? 0xb966fa : 0x387cf1).setFill()
+        NSColor(hex: current == .ultraPlus ? 0x00c7bb : (current.isUltra ? 0xb966fa : 0x387cf1)).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: x, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
         for tick in [12, bounds.midX, bounds.width - 12] {
             NSColor(hex: 0x536065).setFill()
@@ -90,7 +90,11 @@ final class ModeSlider: NSSlider {
     override func mouseDragged(with event: NSEvent) {
         let x = convert(event.locationInWindow, from: nil).x
         let i = max(0, min(2, Int(((x-12)/(bounds.width-24)*2).rounded())))
-        change?(i == 2 && event.modifierFlags.contains(.option) ? .ultra : Level(rawValue: i)!)
+        if i == 2 && event.modifierFlags.contains(.option) {
+            change?(event.modifierFlags.contains(.shift) ? .ultraPlus : .ultra)
+        } else {
+            change?(Level(rawValue: i)!)
+        }
     }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -100,7 +104,7 @@ final class ModeSlider: NSSlider {
         }
     }
     @discardableResult override func accessibilityPerformIncrement() -> Bool {
-        change?(Level(rawValue: min(3,current.rawValue+1))!)
+        change?(Level(rawValue: min(Level.allCases.count-1,current.rawValue+1))!)
         return true
     }
     @discardableResult override func accessibilityPerformDecrement() -> Bool {
@@ -147,9 +151,9 @@ final class RepairView: NSView {
         heading = label("App Unfucker", 99, 9, 291, 15.5, 0xa3adaf, .semibold)
         heading.lineBreakMode = .byTruncatingMiddle
         slider.minValue = 0
-        slider.maxValue = 3
+        slider.maxValue = Double(Level.allCases.count - 1)
         slider.setAccessibilityLabel("Repair level")
-        slider.toolTip = "Slide to pick a repair. For Ultra, hold Option at the far right or press ⌘4."
+        slider.toolTip = "⌘4 for Ultra, ⌘5 for Ultra+. You can also click the rightmost label to cycle."
         addSubview(slider)
         for (i, title) in Level.allCases.prefix(3).map({$0.title}).enumerated() {
             let button = NSButton(frame: .init(x: 18.5 + CGFloat(i)*120.5, y: 77, width: 121, height: 16))
@@ -171,8 +175,6 @@ final class RepairView: NSView {
         for i in 0..<lines.count {
             rows.append(label(lines[i], 18.5, 118.5 + CGFloat(i)*18.5, 373, 14.35, 0xffffff, .regular))
         }
-        rows[0].toolTip = "Clear Finder info and resource forks that block signing. Keep quarantine and provenance."
-        rows[1].toolTip = "Sign unsigned code or repair broken ad hoc signatures. Preserve valid signatures."
         rows[3].toolTip = "Review the app ID and choose which resets to allow before making changes."
         extra = label("- Check the build & repair bundled helpers", 18.5, 191.5, 374, 13.8, 0xd695ff, .regular)
         for (i, line) in ["Pro tip: Start low, and", "ratchet it up as you get", "more frustrated"].enumerated() {
@@ -205,10 +207,18 @@ final class RepairView: NSView {
     func update(_ level: Level, bare: Bool = false, script: Bool = false) {
         mode = level
         slider.current = level
-        modeLabels[2].title = level == .ultra ? "ULTRA" : "REALLY Fucked"
-        modeLabels[2].contentTintColor = NSColor(hex: level == .ultra ? 0xd695ff : 0xe0e6e7)
-        let colors = [0xfaff64, 0xf89d4d, 0xdb4038, 0xdb4038]
-        let active = [true, level.signs && (!bare || !script), level.permissions, level.permissions && !bare]
+        let plus = level == .ultraPlus
+        modeLabels[2].title = level.isUltra ? level.title.uppercased() : Level.really.title
+        modeLabels[2].contentTintColor = NSColor(hex: plus ? 0x4be3d3 : (level.isUltra ? 0xd695ff : 0xe0e6e7))
+        rows[0].stringValue = plus ? "- Remove quarantine if Gatekeeper approves" : "- Clear the extended attributes"
+        rows[0].toolTip = plus ? "Only the selected item, after confirmation and a successful macOS assessment." :
+            "Clear Finder info and resource forks that block signing. Keep quarantine and provenance."
+        let signs = level.signs && (!bare || !script)
+        rows[1].stringValue = plus ? (signs ? "- Clear Finder info & forks, sign if needed" : "- Clear Finder info & resource forks") : "- Resign ad-hoc"
+        rows[1].toolTip = signs ? "Sign unsigned code or repair broken ad hoc signatures. Preserve valid signatures." :
+            "Clear Finder info and resource forks that can block signing."
+        let colors = [plus ? 0x4be3d3 : 0xfaff64, 0xf89d4d, 0xdb4038, 0xdb4038]
+        let active = [true, signs || plus, level.permissions, level.permissions && !bare]
         var next: CGFloat = 118.5
         for (index, row) in rows.enumerated() {
             row.isHidden = !active[index]
@@ -216,14 +226,22 @@ final class RepairView: NSView {
             row.frame.origin.y = next
             if active[index] { next += 18.5 }
         }
-        extra.isHidden = level != .ultra
+        extra.isHidden = !level.isUltra
         extra.stringValue = script && bare ? "- Check the interpreter & fix the header" :
             (bare ? "- Check architecture, macOS & libraries" : "- Check the build & repair bundled helpers")
         extra.frame.origin.y = next - 1
-        modeLabels[2].toolTip = level == .ultra ? "Click to return to REALLY Fucked" : "Click again for Ultra (⌘4)"
+        switch level {
+        case .ultraPlus: modeLabels[2].toolTip = "Click for REALLY Fucked (⌘3)"
+        case .ultra: modeLabels[2].toolTip = "Click for Ultra+ (⌘5)"
+        default: modeLabels[2].toolTip = "Click again for Ultra (⌘4)"
+        }
     }
     @objc private func labelClicked(_ sender: NSButton) {
-        slider.change?(sender.tag == 2 && mode == .really ? .ultra : Level(rawValue: sender.tag)!)
+        if sender.tag == 2 && (mode == .really || mode == .ultra) {
+            slider.change?(mode == .really ? .ultra : .ultraPlus)
+        } else {
+            slider.change?(Level(rawValue: sender.tag)!)
+        }
     }
     @objc private func windowAction(_ sender: NSButton) {
         guard let window, window.attachedSheet == nil else { return }

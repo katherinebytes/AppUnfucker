@@ -2,10 +2,11 @@ import Foundation
 import Darwin
 
 enum Level: Int, CaseIterable {
-    case light, normal, really, ultra
-    var title: String { ["Lightly Fucked", "Fucked", "REALLY Fucked", "Ultra"][rawValue] }
+    case light, normal, really, ultra, ultraPlus
+    var title: String { ["Lightly Fucked", "Fucked", "REALLY Fucked", "Ultra", "Ultra+"][rawValue] }
     var signs: Bool { self != .light }
-    var permissions: Bool { self == .really || self == .ultra }
+    var isUltra: Bool { self == .ultra || self == .ultraPlus }
+    var permissions: Bool { self == .really || isUltra }
 }
 
 struct RepairReport {
@@ -36,11 +37,20 @@ struct Tool {
     }
 }
 
+enum DownloadMarker {
+    static func present(on file: URL) throws -> Bool {
+        if getxattr(file.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0 { return true }
+        if errno == ENOATTR || errno == ENOTSUP { return false }
+        throw Problem("Can’t read the download metadata on \(file.lastPathComponent).")
+    }
+}
+
 struct Repair {
     let target: Target
     let level: Level
     let resetState: Bool
     let resetPrivacy: Bool
+    var confirmedQuarantineRemoval = false
     var library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
     private let fm = FileManager.default
 
@@ -53,11 +63,16 @@ struct Repair {
 
     func run() throws -> RepairReport {
         try target.recheck()
-        guard target.correctName || level == .ultra else {
+        guard target.correctName || level.isUltra else {
             throw Problem("Info.plist points at the wrong executable. Ultra can set it to \(target.binary.lastPathComponent).")
         }
         guard !(resetState || resetPrivacy) || (target.resetID != nil && level.permissions) else {
             throw Problem("There’s no safe bundle ID for a reset.")
+        }
+        let downloaded = try DownloadMarker.present(on: target.url)
+        let removing = level == .ultraPlus && downloaded
+        guard confirmedQuarantineRemoval == removing else {
+            throw Problem("Review the file and confirm quarantine removal for this repair.")
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         let name = target.url.lastPathComponent.prefix(40) + " repair"
@@ -74,12 +89,11 @@ struct Repair {
         }
         var log = [String](), warnings = [String]()
         let files = try inventory(staged)
-        let quarantined = hasQuarantine(staged)
-        if hasQuarantine(target.url) && !quarantined {
-            throw Problem("The copy lost its download metadata. Original left alone.")
+        guard try DownloadMarker.present(on: staged) == downloaded else {
+            throw Problem("The copy’s download metadata changed. Original left alone.")
         }
 
-        if level == .ultra {
+        if level.isUltra {
             guard let image = Executable.read(work.binary, full: true) else { throw Problem("Can’t read the executable headers.") }
             if let minimum = work.plist["LSMinimumSystemVersion"] as? String,
                !ProcessInfo.processInfo.isOperatingSystemAtLeast(version(minimum)) {
@@ -119,7 +133,7 @@ struct Repair {
             }
             guard level.permissions else { continue }
             if state.folder {
-                if level == .ultra, item != staged,
+                if level.isUltra, item != staged,
                    ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) { nested.append(item) }
                 continue
             }
@@ -127,15 +141,15 @@ struct Repair {
             let main = state.st_dev == work.originalBinary.st_dev && state.st_ino == work.originalBinary.st_ino
             let helpers = ["/Contents/MacOS/", "/Contents/Helpers/", "/Contents/Library/LaunchServices/", "/Contents/Library/LoginItems/"]
             let helper = helpers.contains(where: { item.path.contains($0) })
-            guard main || helper || level == .ultra, let kind = Executable.read(item) else { continue }
+            guard main || helper || level.isUltra, let kind = Executable.read(item) else { continue }
             var runnable = main
             switch kind {
             case .mach:
                 runnable = true
-                if level == .ultra && !main { nested.append(item) }
+                if level.isUltra && !main { nested.append(item) }
             case .script: runnable = main || helper
             case .library:
-                if level == .ultra && item.pathExtension == "dylib" { nested.append(item) }
+                if level.isUltra && item.pathExtension == "dylib" { nested.append(item) }
             }
             if runnable && state.st_mode & S_IXUSR == 0 {
                 guard chmod(item.path, state.st_mode & 0o777 | S_IXUSR) == 0 else {
@@ -162,8 +176,20 @@ struct Repair {
             if level.permissions { throw Problem("Execute permission is still missing. Check the volume’s permissions.") }
             warnings.append("The executable still needs permission to run. Try REALLY Fucked.")
         }
+        guard try DownloadMarker.present(on: staged) == downloaded else {
+            throw Problem("Download metadata changed. Original left alone.")
+        }
+        if removing {
+            try clearApprovedDownload(at: staged)
+            log.append("Gatekeeper accepted the repaired copy. Removed its quarantine marker.")
+        } else if level == .ultraPlus {
+            log.append("No quarantine marker on the selected item.")
+        }
+        let quarantined = try DownloadMarker.present(on: staged)
+        guard quarantined == (downloaded && !removing) else {
+            throw Problem("Couldn’t verify the download metadata. Original left alone.")
+        }
         if quarantined {
-            guard hasQuarantine(staged) else { throw Problem("Download metadata changed. Original left alone.") }
             warnings.append("This download is quarantined. macOS may still ask you to approve it in Privacy & Security.")
         }
         try target.recheck()
@@ -194,8 +220,24 @@ struct Repair {
         return report
     }
 
-    private func hasQuarantine(_ file: URL) -> Bool {
-        getxattr(file.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0
+    // Only the top-level item under review. Never apply this to the bundle inventory.
+    private func clearApprovedDownload(at staged: URL) throws {
+        let reviewed = try Target(staged)
+        let assessment = try Tool("/usr/sbin/spctl", [
+            "--assess", "--type", "execute", "--ignore-cache", "--no-cache", "--raw", staged.path
+        ])
+        guard assessment.status == 0,
+              let result = try? PropertyListSerialization.propertyList(
+                  from: Data(assessment.message.utf8), format: nil
+              ) as? [String: Any],
+              result["assessment:verdict"] as? Bool == true,
+              let authority = result["assessment:authority"] as? [String: Any],
+              authority["assessment:authority:override"] == nil,
+              result["assessment:override"] == nil else {
+            throw Problem("Gatekeeper didn’t approve this copy. Nothing was changed. Use Ultra to repair it with quarantine intact.")
+        }
+        try reviewed.recheck()
+        try (staged as NSURL).setResourceValue(NSNull(), forKey: .quarantinePropertiesKey)
     }
 
     private func inventory(_ root: URL) throws -> [(URL, stat)] {

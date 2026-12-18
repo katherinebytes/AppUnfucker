@@ -174,12 +174,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "\(mode.title) — \(t.url.lastPathComponent)"
         let selected = mode
-        var notes = [t.url.path, "Only continue if you trust this file. Clears Finder info and resource forks. Keeps quarantine."]
+        let removing: Bool
+        do { removing = try selected == .ultraPlus && DownloadMarker.present(on: t.url) }
+        catch { self.error(error.localizedDescription); return }
+        var notes = [t.url.path]
+        if removing {
+            alert.alertStyle = .warning
+            notes.append("Only confirm if you trust this download. Ultra+ clears the selected item’s quarantine marker after Gatekeeper accepts the repaired copy. If the check fails, nothing changes.")
+        } else if selected == .ultraPlus {
+            notes.append("This item has no quarantine marker. Ultra+ will run the usual Ultra repairs.")
+        } else {
+            notes.append("Only continue if you trust this file. Quarantine stays in place.")
+        }
+        notes.append("Clear Finder info and resource forks.")
         if mode.signs && (t.bundle || !t.script) {
             notes.append("Sign unsigned code or fix an invalid ad hoc signature. Keep valid signatures.")
         }
         if mode.permissions { notes.append("Restore missing execute permissions.") }
-        if mode == .ultra {
+        if mode.isUltra {
             notes.append(t.bundle ? "Check compatibility, repair embedded code and refresh Finder registration." : "Check compatibility and fix a broken script header if needed.")
             if !t.correctName { notes.append("Set the main executable to \(t.binary.lastPathComponent).") }
         }
@@ -201,11 +213,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             notes.append("Skipping resets. This needs a unique app ID and an in-place repair.")
         }
         alert.informativeText = notes.joined(separator:"\n\n")
-        alert.addButton(withTitle:"Unfuck")
-        alert.addButton(withTitle:"Cancel").keyEquivalent = "\u{1b}"
+        let confirm = alert.addButton(withTitle:removing ? "Repair & Remove Quarantine" : "Unfuck")
+        let cancel = alert.addButton(withTitle:"Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        if removing {
+            confirm.hasDestructiveAction = true
+            confirm.keyEquivalent = ""
+            alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        }
         alert.beginSheetModal(for: window) { [weak self] result in
             guard result == .alertFirstButtonReturn, let self else { return }
-            let repair = Repair(target:t, level:selected, resetState:reset && state.state == .on, resetPrivacy:reset && privacy.state == .on)
+            let repair = Repair(target:t, level:selected, resetState:reset && state.state == .on,
+                                resetPrivacy:reset && privacy.state == .on, confirmedQuarantineRemoval:removing)
             DispatchQueue.main.async { self.start(repair) }
         }
     }
@@ -214,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         busy = true
         let progress = NSAlert()
         progress.messageText = "Repairing \(plan.target.url.lastPathComponent)…"
-        progress.informativeText = "Checking the staged copy."
+        progress.informativeText = plan.confirmedQuarantineRemoval ?
+            "Checking the repaired copy with Gatekeeper. Your original is still in place." : "Checking the staged copy."
         let spinner = NSProgressIndicator(frame:.init(x:0,y:0,width:220,height:12))
         spinner.style = .bar
         spinner.isIndeterminate = true
@@ -230,7 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch result {
                 case .failure(let failure): self.error(failure.localizedDescription)
                 case .success(var report):
-                    if plan.level == .ultra, plan.target.bundle {
+                    if plan.level.isUltra, plan.target.bundle {
                         let code = LSRegisterURL(report.output as CFURL, true)
                         if code == noErr { report.changes.append("Refreshed Finder registration.") }
                         else { report.warnings.append("Finder registration failed (\(code)).") }

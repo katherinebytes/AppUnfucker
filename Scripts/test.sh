@@ -6,4 +6,4 @@ export CLANG_MODULE_CACHE_PATH="$PWD/build/modules"
 printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("OK"); }' > build/fixture.c
 xcrun clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 build/fixture.c -o build/fixture
 xcrun swiftc -g Sources/Executable.swift Sources/Repair.swift Tests/Repairs.swift -o build/checks
-build/checks "$PWD/build/fixture"
+build/checks "$PWD/build/fixture" "$@"

@@ -24,10 +24,13 @@ Quit the app you’re fixing first. Pick a level, click **Unfuck** and check the
 | Fucked · ⌘2 | Signs unsigned code ad hoc, repairs broken ad hoc signatures and verifies the result. Keeps valid signatures. |
 | REALLY Fucked · ⌘3 | Restores execute permissions. For apps with a unique bundle ID you can also move caches and saved state out of the way and reset privacy permissions. |
 | Ultra · ⌘4 | Checks CPU, macOS and library requirements, repairs nested code and refreshes Finder registration. Fixes a wrong main executable name if there’s only one possible match. Checks script interpreters and fixes a Windows line ending on the first line. |
+| Ultra+ · ⌘5 | Does the Ultra repairs and offers to remove quarantine from the selected item if Gatekeeper accepts the repaired copy. |
 
-Click **REALLY Fucked** again for Ultra. You can also hold Option at the right end of the slider.
+Click **REALLY Fucked** again for Ultra, then **ULTRA** for Ultra+. Or hold Option for Ultra or Shift + Option for Ultra+ at the right end of the slider.
 
-Ultra can’t put missing code back, fix a crash in the app or make an incompatible binary run. Quarantine stays on downloaded files. If a developer signature is broken, get another copy from the developer.
+Only Ultra+ can remove quarantine. Check the path before clicking **Repair & Remove Quarantine**. If Gatekeeper refuses the copy or the check fails, the original stays put and the resets don’t run. The backup keeps its quarantine marker. Files inside an app keep their own markers too.
+
+Ultra can’t put missing code back, fix a crash in the app or make an incompatible binary run. If a developer signature is broken, get another copy from the developer.
 
 ## Undo
 
@@ -38,5 +41,7 @@ Archived caches and saved state are under `State` in the same folder, with paths
 ## Build
 
 With Xcode or the Command Line Tools installed, run `./Scripts/test.sh` and `./Scripts/build.sh`. The app, universal zip and SHA-256 checksum go in `build/`.
+
+To test the approval path, run `./Scripts/test.sh --gatekeeper "/path/to/a notarised.app"`. The tests work on temporary copies.
 
 *AI-Assisted, Codex, GPT-6, macOS 27.2.1*

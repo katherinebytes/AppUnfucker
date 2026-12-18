@@ -9,6 +9,15 @@ struct Preview {
         window.contentView = panel
         window.backgroundColor = .clear
         window.isOpaque = false
+        panel.slider.change = { [weak panel] in panel?.update($0) }
+        for expected in [Level.ultra, .ultraPlus, .really] {
+            panel.modeLabels[2].performClick(nil)
+            precondition(panel.slider.current == expected)
+        }
+        panel.update(.ultra)
+        precondition(panel.slider.accessibilityPerformIncrement() && panel.slider.current == .ultraPlus)
+        precondition(panel.slider.accessibilityPerformIncrement() && panel.slider.current == .ultraPlus)
+        precondition(panel.slider.accessibilityPerformDecrement() && panel.slider.current == .ultra)
         for level in Level.allCases {
             panel.update(level)
             window.displayIfNeeded()
