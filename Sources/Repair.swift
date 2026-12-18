@@ -1,0 +1,263 @@
+import Foundation
+import Darwin
+
+enum Level: Int, CaseIterable {
+    case light, normal, really, ultra
+    var title: String { ["Lightly Fucked", "Fucked", "REALLY Fucked", "Ultra"][rawValue] }
+    var signs: Bool { self != .light }
+    var permissions: Bool { self == .really || self == .ultra }
+}
+
+struct RepairReport {
+    let output: URL
+    let archive: URL
+    let inPlace: Bool
+    let quarantined: Bool
+    var changes: [String]
+    var warnings: [String]
+}
+
+struct Tool {
+    let status: Int32
+    let message: String
+
+    init(_ path: String, _ arguments: [String]) throws {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = pipe
+        process.standardError = pipe
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        status = process.terminationStatus
+        message = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct Repair {
+    let target: Target
+    let level: Level
+    let resetState: Bool
+    let resetPrivacy: Bool
+    var library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
+    private let fm = FileManager.default
+
+    var store: URL { library.appendingPathComponent("Application Support/App Unfucker/Repairs") }
+    var archiveOriginal: Bool {
+        let parent = target.url.deletingLastPathComponent()
+        return target.original.st_uid == getuid() && fm.isWritableFile(atPath: parent.path)
+            && target.original.st_dev == (try? attributes(library).st_dev)
+    }
+
+    func run() throws -> RepairReport {
+        try target.recheck()
+        guard target.correctName || level == .ultra else {
+            throw Problem("Info.plist points at the wrong executable. Ultra can set it to \(target.binary.lastPathComponent).")
+        }
+        guard !(resetState || resetPrivacy) || (target.resetID != nil && level.permissions) else {
+            throw Problem("There’s no safe bundle ID for a reset.")
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let name = target.url.lastPathComponent.prefix(40) + " repair"
+        let folder = store.appendingPathComponent("\(stamp) \(name) \(UUID().uuidString.prefix(8))")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let staged = folder.appendingPathComponent(target.url.lastPathComponent)
+        var committed = false
+        defer { if !committed { try? fm.removeItem(at: folder) } }
+
+        try fm.copyItem(at: target.url, to: staged)
+        let work = try Target(staged)
+        guard work.id == target.id, work.binary.lastPathComponent == target.binary.lastPathComponent else {
+            throw Problem("The source changed during the copy.")
+        }
+        var log = [String](), warnings = [String]()
+        let files = try inventory(staged)
+        let quarantined = hasQuarantine(staged)
+        if hasQuarantine(target.url) && !quarantined {
+            throw Problem("The copy lost its download metadata. Original left alone.")
+        }
+
+        if level == .ultra {
+            guard let image = Executable.read(work.binary, full: true) else { throw Problem("Can’t read the executable headers.") }
+            if let minimum = work.plist["LSMinimumSystemVersion"] as? String,
+               !ProcessInfo.processInfo.isOperatingSystemAtLeast(version(minimum)) {
+                throw Problem("This app requires macOS \(minimum) or later.")
+            }
+            for message in try image.diagnose(work.binary) {
+                if message.hasPrefix("Couldn’t") || message.hasPrefix("Intel") { warnings.append(message) }
+                else { log.append(message) }
+            }
+            if !work.correctName {
+                var dict = work.plist
+                dict["CFBundleExecutable"] = work.binary.lastPathComponent
+                try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0).write(to: work.infoFile)
+                log.append("Set CFBundleExecutable to \(work.binary.lastPathComponent).")
+            }
+            if case let .script(_, crlf) = image, crlf {
+                var data = try Data(contentsOf: work.binary)
+                if let end = data.firstIndex(of: 10), end > 0 {
+                    data.remove(at: end - 1)
+                    try data.write(to: work.binary)
+                    log.append("Fixed the interpreter line ending.")
+                }
+            }
+        }
+
+        var attributesRemoved = 0, restored = 0
+        var nested = [URL]()
+        for (item, state) in files {
+            // Finder metadata and resource forks are rejected by codesign (Apple QA1940).
+            for key in ["com.apple.FinderInfo", "com.apple.ResourceFork"] {
+                if getxattr(item.path, key, nil, 0, 0, XATTR_NOFOLLOW) < 0 {
+                    if errno == ENOATTR || errno == ENOTSUP { continue }
+                    throw Problem("Couldn’t read \(key) on \(item.lastPathComponent).")
+                }
+                if removexattr(item.path, key, XATTR_NOFOLLOW) == 0 { attributesRemoved += 1 }
+                else { throw Problem("Couldn’t clear \(key) on \(item.lastPathComponent).") }
+            }
+            guard level.permissions else { continue }
+            if state.folder {
+                if level == .ultra, item != staged,
+                   ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) { nested.append(item) }
+                continue
+            }
+            let main = item.path == work.binary.path
+            let helpers = ["/Contents/MacOS/", "/Contents/Helpers/", "/Contents/Library/LaunchServices/", "/Contents/Library/LoginItems/"]
+            let helper = helpers.contains(where: { item.path.contains($0) })
+            guard main || helper || level == .ultra, let kind = Executable.read(item) else { continue }
+            var runnable = main
+            switch kind {
+            case .mach:
+                runnable = true
+                if level == .ultra && !main { nested.append(item) }
+            case .script: runnable = main || helper
+            case .library:
+                if level == .ultra && item.pathExtension == "dylib" { nested.append(item) }
+            }
+            if runnable && state.st_mode & S_IXUSR == 0 {
+                guard chmod(item.path, state.st_mode & 0o777 | S_IXUSR) == 0 else {
+                    throw Problem("Can’t restore execute permission on \(item.lastPathComponent).")
+                }
+                restored += 1
+            }
+        }
+        log.append("Cleared \(attributesRemoved) signing-related extended attribute\(attributesRemoved == 1 ? "" : "s").")
+        if level.permissions { log.append("Restored execute permission on \(restored) file\(restored == 1 ? "" : "s").") }
+        if level.signs {
+            var signed = 0
+            for item in nested.sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) {
+                if try signIfNeeded(item) { signed += 1 }
+            }
+            if !work.bundle, case .script = Executable.read(staged) {
+                log.append("Standalone scripts don’t need a Mach-O signature.")
+            } else {
+                if try signIfNeeded(staged, deep: true) { signed += 1 }
+                log.append(signed > 0 ? "Signed \(signed) item\(signed == 1 ? "" : "s") ad hoc and verified the result." : "Verified the existing signature.")
+            }
+        }
+        if !fm.isExecutableFile(atPath: work.binary.path) {
+            if level.permissions { throw Problem("Execute permission is still missing. Check the volume’s permissions.") }
+            warnings.append("The executable still needs permission to run. Try REALLY Fucked.")
+        }
+        if quarantined {
+            guard hasQuarantine(staged) else { throw Problem("Download metadata changed. Original left alone.") }
+            warnings.append("This download is quarantined. macOS may still ask you to approve it in Privacy & Security.")
+        }
+        try target.recheck()
+        let replace = archiveOriginal
+        if replace {
+            // One atomic swap. The original ends up in our private recovery folder.
+            guard renamex_np(staged.path, target.url.path, UInt32(RENAME_SWAP)) == 0 else {
+                throw Problem("Couldn’t swap in the repair. \(String(cString: strerror(errno))). Original left alone.")
+            }
+        } else {
+            log.append("Saved a repaired copy. The original is on another volume, read-only or owned by someone else.")
+        }
+        committed = true
+        var report = RepairReport(output: replace ? target.url : staged, archive: folder, inPlace: replace, quarantined: quarantined,
+                                  changes: log, warnings: warnings)
+        if replace, let id = target.resetID {
+            if resetState { moveState(id, into: folder, report: &report) }
+            if resetPrivacy {
+                do {
+                    let result = try Tool("/usr/bin/tccutil", ["reset", "All", id])
+                    if result.status == 0 { report.changes.append("Reset privacy permissions for \(id).") }
+                    else { report.warnings.append("Privacy reset failed. \(result.message.prefix(350))") }
+                } catch { report.warnings.append(error.localizedDescription) }
+            }
+        } else if resetPrivacy || resetState {
+            report.warnings.append("Skipped resets because the original was left in place.")
+        }
+        return report
+    }
+
+    private func hasQuarantine(_ file: URL) -> Bool {
+        getxattr(file.path, "com.apple.quarantine", nil, 0, 0, XATTR_NOFOLLOW) >= 0
+    }
+
+    private func inventory(_ root: URL) throws -> [(URL, stat)] {
+        var items = [(root, try attributes(root))]
+        guard items[0].1.folder else { return items }
+        var failure: Error?
+        guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: nil, errorHandler: { _, error in
+            failure = error
+            return false
+        }) else { throw Problem("Can’t inspect the staged app.") }
+        for case let item as URL in walk {
+            let state = try attributes(item)
+            if state.link {
+                let link = try fm.destinationOfSymbolicLink(atPath: item.path)
+                guard !link.hasPrefix("/"), item.resolvingSymlinksInPath().path.hasPrefix(root.path + "/"),
+                      fm.fileExists(atPath: item.path) else { throw Problem("Broken or external link at \(item.lastPathComponent).") }
+                continue
+            }
+            guard state.folder || (state.regular && !state.privileged && state.st_nlink == 1) else {
+                throw Problem("Unsupported, linked or privileged file in bundle. \(item.lastPathComponent)")
+            }
+            items.append((item, state))
+        }
+        if let failure { throw failure }
+        return items
+    }
+
+    private func signIfNeeded(_ item: URL, deep: Bool = false) throws -> Bool {
+        let verify = ["--verify", "--strict"] + (deep ? ["--deep"] : []) + [item.path]
+        if try Tool("/usr/bin/codesign", verify).status == 0 { return false }
+        let signature = try Tool("/usr/bin/codesign", ["-d", "-vv", item.path])
+        var options = ["--force", "--sign", "-", "--timestamp=none"]
+        if signature.status == 0 {
+            guard signature.message.split(separator: "\n").contains("Signature=adhoc") else {
+                throw Problem("The developer signature on \(item.lastPathComponent) is invalid. Get a clean copy from the developer.")
+            }
+            options += ["--preserve-metadata=identifier,entitlements,flags"]
+        } else if !signature.message.contains("not signed at all") {
+            throw Problem("Can’t check \(item.lastPathComponent). \(signature.message.prefix(300))")
+        }
+        let result = try Tool("/usr/bin/codesign", options + [item.path])
+        guard result.status == 0 else { throw Problem("Couldn’t sign \(item.lastPathComponent). \(result.message.prefix(450))") }
+        let check = try Tool("/usr/bin/codesign", verify)
+        guard check.status == 0 else { throw Problem("Verification failed. \(check.message.prefix(450))") }
+        return true
+    }
+
+    private func moveState(_ id: String, into archive: URL, report: inout RepairReport) {
+        let folders = ["Caches/" + id, "Saved Application State/" + id + ".savedState"]
+        var count = 0
+        for name in folders {
+            let source = library.appendingPathComponent(name)
+            guard fm.fileExists(atPath: source.path) else { continue }
+            do {
+                guard try attributes(source.deletingLastPathComponent()).folder, try attributes(source).folder else {
+                    throw Problem("Skipped a linked state folder at \(name).")
+                }
+                let backup = archive.appendingPathComponent("State/" + name)
+                try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.moveItem(at: source, to: backup)
+                count += 1
+            } catch { report.warnings.append("Couldn’t archive \(name). \(error.localizedDescription)") }
+        }
+        report.changes.append("Archived \(count) cache or saved state folder\(count == 1 ? "" : "s").")
+    }
+}
