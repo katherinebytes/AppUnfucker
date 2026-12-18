@@ -236,8 +236,33 @@ a:hover { text-decoration: underline; }
   font: 600 .9375rem/1.5 var(--plex-mono);
 }
 .sample input { cursor: pointer; margin: 0; width: 100%; min-width: 0; height: 26px; accent-color: var(--accent); }
-.sample input:focus-visible { outline: 2px solid; outline-offset: 4px; }
+.sample input:focus-visible { outline: 2px solid; outline-offset: -2px; }
 .sample output { text-align: end; }
+#recommended {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: start;
+  position: relative;
+  left: calc(8px + (100% - 16px) * 4 / 7);
+  transform: translateX(-50%);
+  background: none;
+  color: var(--accent);
+  border: 0;
+  margin: -12px 0 -4px;
+  padding: 0 4px 4px;
+  cursor: pointer;
+  font: 600 .8125rem/1.35 var(--plex-mono);
+}
+#recommended::before {
+  content: "";
+  display: block;
+  margin: 0 auto 2px;
+  width: 0;
+  border-inline: 4px solid transparent;
+  border-bottom: 5px solid currentColor;
+}
+#recommended:hover { text-decoration: underline; text-underline-offset: .2em; }
+#recommended:focus-visible { outline: 2px solid; outline-offset: 3px; }
 #level-note { min-width: 0; grid-column: 1 / -1; color: var(--muted); font-size: .875rem; min-height: 3.1em; }
 @media (max-width: 1060px) {
   #level-note { min-height: 4.65em; }
@@ -250,6 +275,7 @@ a:hover { text-decoration: underline; }
 @media (max-width: 880px) {
   .sample { grid-template-columns: 1fr auto; gap: 6px; }
   .sample input { grid-column: 1 / -1; grid-row: 2; }
+  #recommended { grid-column: 1 / -1; grid-row: 3; margin-top: -6px; }
 }
 @media (max-width: 720px) {
   .controls li { grid-template-columns: 1fr; }

@@ -434,7 +434,7 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   const black = '#230f1e', plum = '#4a1b2e', berry = '#803347'
   const red = '#b85455', blush = '#ed9173', cream = '#ffe5b3'
   const flakes = []
-  let seed, time = 0, level = 0
+  let seed, time = 0, level = 4
   function random() {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
     return seed / 4294967296
@@ -659,6 +659,11 @@ startPortfolio("https://k8i.xyz", function createScene(canvas, dark, interactive
   }
   repaint()
   if (control) {
+    const recommended = document.getElementById('recommended')
+    recommended.addEventListener('click', () => {
+      control.value = control.defaultValue
+      update()
+    })
     control.addEventListener('input', update)
     update()
   }
