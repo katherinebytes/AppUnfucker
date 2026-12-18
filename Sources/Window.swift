@@ -60,6 +60,7 @@ final class Light: NSButton {
 }
 
 final class ModeSlider: NSSlider {
+    static let last = Level.allCases.count - 1
     var change: ((Level) -> Void)?
     var current: Level = .really {
         didSet {
@@ -69,16 +70,25 @@ final class ModeSlider: NSSlider {
         }
     }
     override var isFlipped: Bool { true }
+    func position(_ level: Level) -> CGFloat {
+        12 + CGFloat(level.rawValue) * (bounds.width - 24) / CGFloat(Self.last)
+    }
+    func level(at x: CGFloat) -> Level {
+        let index = Int(((x - 12) * CGFloat(Self.last) / (bounds.width - 24)).rounded())
+        return Level(rawValue: max(0, min(Self.last, index)))!
+    }
     override func draw(_ rect: NSRect) {
-        let x = 12 + CGFloat(min(current.rawValue, 2)) * (bounds.width-24) / 2
+        let x = position(current)
         let track = NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: bounds.width, height: 7), xRadius: 3.5, yRadius: 3.5)
         NSColor(hex: 0x525d62).setFill()
         track.fill()
-        NSColor(hex: current == .ultraPlus ? 0x00c7bb : (current.isUltra ? 0xb966fa : 0x387cf1)).setFill()
+        let colour = current == .ultraPlusPlus ? 0xff657c : current == .ultraPlus ? 0x00c7bb : (current.isUltra ? 0xb966fa : 0x387cf1)
+        NSColor(hex: colour).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: x, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
-        for tick in [12, bounds.midX, bounds.width - 12] {
-            NSColor(hex: 0x536065).setFill()
-            NSRect(x: tick-0.8, y: 20.5, width: 1.6, height: 2.2).fill()
+        for item in Level.allCases {
+            let tick = position(item)
+            NSColor.white.withAlphaComponent(0.64).setFill()
+            NSBezierPath(ovalIn: .init(x: tick-1.5, y: 12, width: 3, height: 3)).fill()
         }
         NSColor(hex: 0xe0e3e4).setFill()
         NSBezierPath(roundedRect: NSRect(x: x-11.8, y: 4, width: 23.6, height: 19), xRadius: 10, yRadius: 10).fill()
@@ -89,11 +99,11 @@ final class ModeSlider: NSSlider {
     }
     override func mouseDragged(with event: NSEvent) {
         let x = convert(event.locationInWindow, from: nil).x
-        let i = max(0, min(2, Int(((x-12)/(bounds.width-24)*2).rounded())))
-        if i == 2 && event.modifierFlags.contains(.option) {
+        let value = level(at: x)
+        if value == .ultraPlusPlus && event.modifierFlags.contains(.option) {
             change?(event.modifierFlags.contains(.shift) ? .ultraPlus : .ultra)
         } else {
-            change?(Level(rawValue: i)!)
+            change?(value)
         }
     }
     override func keyDown(with event: NSEvent) {
@@ -129,9 +139,12 @@ final class RepairView: NSView {
     var heading = NSTextField()
     var rows = [NSTextField]()
     var modeLabels = [NSButton]()
+    var tips = [NSTextField]()
+    private var purpose = NSTextField()
+    private var key = NSTextField()
+    private var zoom: CGFloat = 1
+    private var panelSize = RepairView.size
     var dropHover = false { didSet { needsDisplay = true } }
-    private var extra = NSTextField()
-    private var mode: Level = .really
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
@@ -153,32 +166,25 @@ final class RepairView: NSView {
         slider.minValue = 0
         slider.maxValue = Double(Level.allCases.count - 1)
         slider.setAccessibilityLabel("Repair level")
-        slider.toolTip = "⌘4 for Ultra, ⌘5 for Ultra+. You can also click the rightmost label to cycle."
+        slider.toolTip = "Drag or use the arrow keys. The Mode menu lists all eight levels."
         addSubview(slider)
-        for (i, title) in Level.allCases.prefix(3).map({$0.title}).enumerated() {
+        for i in 0..<3 {
             let button = NSButton(frame: .init(x: 18.5 + CGFloat(i)*120.5, y: 77, width: 121, height: 16))
             button.isBordered = false
-            button.tag = i
-            button.title = title
-            button.font = .systemFont(ofSize: 12, weight: .regular)
             button.alignment = [.left, .center, .right][i]
-            button.contentTintColor = NSColor(hex: 0xe0e6e7)
             button.target = self
             button.action = #selector(labelClicked(_:))
-            if i == 2 { button.toolTip = "Click again for Ultra (⌘4)" }
             modeLabels.append(button)
             addSubview(button)
         }
-        _ = label("This will:", 18.5, 98.5, 340, 15.5, 0xe4eaec)
-        let lines = ["- Clear the extended attributes", "- Resign ad-hoc", "- Restore binary executable permissions",
-                     "- Reset saved state, caches & TCC permissions"]
-        for i in 0..<lines.count {
-            rows.append(label(lines[i], 18.5, 118.5 + CGFloat(i)*18.5, 373, 14.35, 0xffffff, .regular))
+        purpose = label("", 18.5, 103, 318, 15.5, 0xe4eaec, .semibold)
+        key = label("", 340, 105, 44, 12.5, 0xb6c4c8, .medium)
+        key.alignment = .right
+        for i in 0..<9 {
+            rows.append(label("", 18.5, 126 + CGFloat(i)*18.5, 366, 13.75, 0xffffff))
         }
-        rows[3].toolTip = "Review the app ID and choose which resets to allow before making changes."
-        extra = label("- Check the build & repair bundled helpers", 18.5, 191.5, 374, 13.8, 0xd695ff, .regular)
-        for (i, line) in ["Pro tip: Start low, and", "ratchet it up as you get", "more frustrated"].enumerated() {
-            _ = label(line, 18.5, 208 + CGFloat(i)*15.5, 172, 12.1, 0x9da7aa, .medium)
+        for i in 0..<3 {
+            tips.append(label("", 18.5, 209 + CGFloat(i)*15.5, 172, 12.1, 0xafbbbe, .medium))
         }
         pick.title = "Open App"
         repair.title = "Unfuck"
@@ -205,43 +211,68 @@ final class RepairView: NSView {
         return label
     }
     func update(_ level: Level, bare: Bool = false, script: Bool = false) {
-        mode = level
         slider.current = level
-        let plus = level == .ultraPlus
-        modeLabels[2].title = level.isUltra ? level.title.uppercased() : Level.really.title
-        modeLabels[2].contentTintColor = NSColor(hex: plus ? 0x4be3d3 : (level.isUltra ? 0xd695ff : 0xe0e6e7))
-        rows[0].stringValue = plus ? "- Remove quarantine if Gatekeeper approves" : "- Clear the extended attributes"
-        rows[0].toolTip = plus ? "Only the selected item, after confirmation and a successful macOS assessment." :
-            "Clear Finder info and resource forks that block signing. Keep quarantine and provenance."
-        let signs = level.signs && (!bare || !script)
-        rows[1].stringValue = plus ? (signs ? "- Clear Finder info & forks, sign if needed" : "- Clear Finder info & resource forks") : "- Resign ad-hoc"
-        rows[1].toolTip = signs ? "Sign unsigned code or repair broken ad hoc signatures. Preserve valid signatures." :
-            "Clear Finder info and resource forks that can block signing."
-        let colors = [plus ? 0x4be3d3 : 0xfaff64, 0xf89d4d, 0xdb4038, 0xdb4038]
-        let active = [true, signs || plus, level.permissions, level.permissions && !bare]
-        var next: CGFloat = 118.5
+        let start = max(0, min(Level.allCases.count - 3, level.rawValue - 1))
+        let highlight = level == .ultraPlusPlus ? 0xff8c9c : level == .ultraPlus ? 0x4be3d3 : level == .ultra ? 0xd695ff : 0x8abaff
+        for (index, button) in modeLabels.enumerated() {
+            let item = Level.allCases[start + index]
+            button.tag = item.rawValue
+            button.title = item.title
+            button.toolTip = "\(item.purpose) (\(item.shortcut))"
+            button.font = .systemFont(ofSize: 12, weight: item == level ? .bold : .regular)
+            button.contentTintColor = NSColor(hex: item == level ? highlight : 0xc2cdcf)
+        }
+        key.stringValue = level.shortcut
+        purpose.stringValue = level.purpose
+        let actions = level.actions(bare: bare, script: script)
+        let colours = [0xfaff78, 0xffae66, 0xff8177, 0xff8177, 0xd6a6ff, 0xd6a6ff, 0x62ddce, 0x62ddce, 0xff8c9c]
         for (index, row) in rows.enumerated() {
-            row.isHidden = !active[index]
-            row.textColor = NSColor(hex: colors[index])
-            row.frame.origin.y = next
-            if active[index] { next += 18.5 }
+            row.isHidden = index >= actions.count
+            guard !row.isHidden else { continue }
+            row.stringValue = "–  " + actions[index]
+            row.textColor = NSColor(hex: level == .check ? 0x9fcdff : colours[index])
         }
-        extra.isHidden = !level.isUltra
-        extra.stringValue = script && bare ? "- Check the interpreter & fix the header" :
-            (bare ? "- Check architecture, macOS & libraries" : "- Check the build & repair bundled helpers")
-        extra.frame.origin.y = next - 1
-        switch level {
-        case .ultraPlus: modeLabels[2].toolTip = "Click for REALLY Fucked (⌘3)"
-        case .ultra: modeLabels[2].toolTip = "Click for Ultra+ (⌘5)"
-        default: modeLabels[2].toolTip = "Click again for Ultra (⌘4)"
+        let extra = CGFloat(max(0, actions.count - 4)) * 18.5
+        panelSize.height = Self.size.height + extra
+        let tip = bare && level == .really ? "Standalone files have no app state to reset." : level.tip
+        var words = tip.split(separator: " ")[...]
+        var lines = [String]()
+        let font = tips[0].font!
+        while !words.isEmpty {
+            var phrase = String(words.removeFirst())
+            while let word = words.first {
+                let next = phrase + " " + word
+                guard next.size(withAttributes: [.font:font]).width <= 165 else { break }
+                phrase = next
+                words.removeFirst()
+            }
+            lines.append(phrase)
         }
+        for (i, line) in tips.enumerated() {
+            line.isHidden = i >= lines.count
+            if !line.isHidden {
+                line.stringValue = lines[i]
+                line.frame.origin.y = 208 + extra + CGFloat(3 - lines.count + i) * 15.5
+            }
+        }
+        repair.title = level == .check ? "Check" : "Unfuck"
+        repair.setAccessibilityLabel(repair.title)
+        repair.toolTip = level == .check ? "Check this file without changing it (⌘Return)" : "Review the changes first (⌘Return)"
+        for button in [pick, repair] { button.frame.origin.y = 225.5 + extra }
+        resizePanel()
+    }
+    private func resizePanel() {
+        let size = NSSize(width: panelSize.width * zoom, height: panelSize.height * zoom)
+        if let window, window.frame.size != size {
+            let old = window.frame
+            let frame = NSRect(x: old.midX - size.width / 2, y: old.maxY - size.height, width: size.width, height: size.height)
+            window.setFrame(window.constrainFrameRect(frame, to: window.screen), display: false)
+        } else if window == nil { setFrameSize(size) }
+        bounds = .init(origin: .zero, size: panelSize)
+        needsDisplay = true
     }
     @objc private func labelClicked(_ sender: NSButton) {
-        if sender.tag == 2 && (mode == .really || mode == .ultra) {
-            slider.change?(mode == .really ? .ultra : .ultraPlus)
-        } else {
-            slider.change?(Level(rawValue: sender.tag)!)
-        }
+        if let level = Level(rawValue: sender.tag) { slider.change?(level) }
     }
     @objc private func windowAction(_ sender: NSButton) {
         guard let window, window.attachedSheet == nil else { return }
@@ -249,11 +280,8 @@ final class RepairView: NSView {
         case 0: window.close()
         case 1: window.miniaturize(nil)
         default:
-            let factor: CGFloat = window.frame.width > Self.size.width ? 1 : 1.5
-            let w = Self.size.width*factor, h = Self.size.height*factor
-            window.setFrame(.init(x: window.frame.midX-w/2, y: window.frame.midY-h/2, width:w, height:h), display:true)
-            bounds = .init(origin:.zero,size:Self.size)
-            needsDisplay = true
+            zoom = zoom == 1 ? 1.5 : 1
+            resizePanel()
         }
     }
 

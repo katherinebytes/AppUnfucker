@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var target: Target?
     var mode = Level.really
     var busy = false
+    var runItem: NSMenuItem?
     let modes = NSMenu(title:"Mode")
     let repo = "https://github.com/katherinebytes/AppUnfucker"
 
@@ -73,12 +74,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(file)
         action(file, "Open App or Executable…", #selector(choose), "o")
         action(file, "Unfuck…", #selector(review), "\r")
+        runItem = file.items.last
         action(file, "Show Repairs in Finder", #selector(showRepairs), "r")
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = NSMenu(title:"Edit")
+        add(edit)
+        edit.addItem(withTitle:"Copy", action:#selector(NSText.copy(_:)), keyEquivalent:"c")
+        edit.addItem(withTitle:"Select All", action:#selector(NSText.selectAll(_:)), keyEquivalent:"a")
         add(modes)
         for level in Level.allCases {
-            action(modes, level.title, #selector(changeMode(_:)), String(level.rawValue+1))
+            action(modes, level.title + " — " + level.purpose, #selector(changeMode(_:)), level.key)
             modes.items.last?.tag = level.rawValue
         }
         let help = NSMenu(title: "Help")
@@ -101,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func select(_ level: Level) {
         guard !busy, window.attachedSheet == nil else { return }
         mode = level
+        runItem?.title = level == .check ? "Check Launch…" : "Unfuck…"
         panel.update(mode, bare: target?.bundle == false, script: target?.script == true)
         for item in modes.items { item.state = item.tag == mode.rawValue ? .on : .off }
     }
@@ -153,7 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func resetAllowed(_ t: Target) -> Bool {
-        guard let id = t.resetID, mode.permissions else { return false }
+        guard let id = t.resetID, mode.resets else { return false }
         let paths = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)
         return !paths.contains { link in
             let url = link.resolvingSymlinksInPath()
@@ -164,41 +171,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func review() {
         guard !busy, window.attachedSheet == nil else { return }
-        guard let t = target else { chooseFile(reviewAfter:true); return }
-        do { try t.recheck() } catch { self.error(error.localizedDescription); return }
+        guard let chosen = target else { chooseFile(reviewAfter:true); return }
+        let t: Target
+        do { t = try chosen.snapshotForReview() } catch { self.error(error.localizedDescription); return }
+        target = t
+        let plan = Repair(target:t, level:mode, resetState:false, resetPrivacy:false)
+        if mode == .check { start(plan); return }
         if let id = t.id, !NSRunningApplication.runningApplications(withBundleIdentifier:id).isEmpty {
             error("Quit \(t.url.lastPathComponent) first.")
             return
         }
-        let plan = Repair(target:t, level:mode, resetState:false, resetPrivacy:false)
         let alert = NSAlert()
         alert.messageText = "\(mode.title) — \(t.url.lastPathComponent)"
         let selected = mode
         let removing: Bool
-        do { removing = try selected == .ultraPlus && DownloadMarker.present(on: t.url) }
+        do { removing = try selected.reviewsDownload && DownloadMarker.present(on: t.url) }
         catch { self.error(error.localizedDescription); return }
         var notes = [t.url.path]
         if removing {
             alert.alertStyle = .warning
-            notes.append("Only confirm if you trust this download. Ultra+ clears the selected item’s quarantine marker after Gatekeeper accepts the repaired copy. If the check fails, nothing changes.")
-        } else if selected == .ultraPlus {
-            notes.append("This item has no quarantine marker. Ultra+ will run the usual Ultra repairs.")
+            notes.append("Only confirm if you trust this download. \(selected.title) clears quarantine on this item only after Gatekeeper approves the repaired copy. If approval fails, the original stays put and no resets run.")
+        } else if selected.reviewsDownload {
+            notes.append("This file has no quarantine marker. Only repair software you trust.")
         } else {
             notes.append("Only continue if you trust this file. Quarantine stays in place.")
         }
-        notes.append("Clear Finder info and resource forks.")
-        if mode.signs && (t.bundle || !t.script) {
-            notes.append("Sign unsigned code or fix an invalid ad hoc signature. Keep valid signatures.")
-        }
-        if mode.permissions { notes.append("Restore missing execute permissions.") }
-        if mode.isUltra {
-            notes.append(t.bundle ? "Check compatibility, repair embedded code and refresh Finder registration." : "Check compatibility and fix a broken script header if needed.")
-            if !t.correctName { notes.append("Set the main executable to \(t.binary.lastPathComponent).") }
-        }
+        let lines = selected.actions(bare: !t.bundle, script: t.script, includeOptions: false)
+        notes.append(lines.map { "•  " + $0 }.joined(separator: "\n"))
+        if mode.isUltra && !t.correctName { notes.append("Set the main executable to \(t.binary.lastPathComponent).") }
         notes.append(plan.archiveOriginal ? "The original goes in File → Show Repairs in Finder." : "The original will stay here. You’ll get a separate repaired copy.")
         let reset = plan.archiveOriginal && resetAllowed(t)
         let state = NSButton(checkboxWithTitle:"Move saved state and caches to the backup", target:nil, action:nil)
         let privacy = NSButton(checkboxWithTitle:"Reset privacy permissions (can’t be undone)", target:nil, action:nil)
+        var options: NSStackView?
         if let id = t.resetID, reset {
             notes.append("These resets affect \(id) for your account.")
             let stack = NSStackView(views: [state, privacy])
@@ -208,11 +213,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.state = .on
             privacy.state = .off
             stack.frame.size = stack.fittingSize
-            alert.accessoryView = stack
-        } else if t.bundle && mode.permissions {
+            options = stack
+        } else if t.bundle && mode.resets {
             notes.append("Skipping resets. This needs a unique app ID and an in-place repair.")
         }
-        alert.informativeText = notes.joined(separator:"\n\n")
+        alert.informativeText = notes.removeFirst()
+        alert.accessoryView = reviewView(notes.joined(separator:"\n\n"), options: options)
         let confirm = alert.addButton(withTitle:removing ? "Repair & Remove Quarantine" : "Unfuck")
         let cancel = alert.addButton(withTitle:"Cancel")
         cancel.keyEquivalent = "\u{1b}"
@@ -232,9 +238,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func start(_ plan: Repair) {
         busy = true
         let progress = NSAlert()
-        progress.messageText = "Repairing \(plan.target.url.lastPathComponent)…"
-        progress.informativeText = plan.confirmedQuarantineRemoval ?
-            "Checking the repaired copy with Gatekeeper. Your original is still in place." : "Checking the staged copy."
+        let checking = plan.level == .check
+        progress.messageText = "\(checking ? "Checking" : "Repairing") \(plan.target.url.lastPathComponent)…"
+        progress.informativeText = checking ? "Reading local launch requirements and crash reports. No files will change." :
+            "Working on a copy. The original stays in place until the checks pass."
         let spinner = NSProgressIndicator(frame:.init(x:0,y:0,width:220,height:12))
         spinner.style = .bar
         spinner.isIndeterminate = true
@@ -244,12 +251,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         progress.beginSheetModal(for:window)
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try plan.run() }
+            let failureNotes: LaunchNotes?
+            if case .failure = result, plan.level == .ultraPlusPlus, (try? plan.target.recheck()) != nil {
+                failureNotes = .inspect(plan.target, library: plan.library)
+            } else { failureNotes = nil }
             DispatchQueue.main.async {
                 self.window.endSheet(progress.window)
                 self.busy = false
                 switch result {
-                case .failure(let failure): self.error(failure.localizedDescription)
+                case .failure(let failure):
+                    if let notes = failureNotes {
+                        self.showChecks(notes, title: "Repair stopped", message: failure.localizedDescription)
+                    } else { self.error(failure.localizedDescription) }
                 case .success(var report):
+                    if checking, let notes = report.diagnostics {
+                        self.showChecks(notes, title: "Launch check", message: "\(report.output.lastPathComponent) · No files changed")
+                        return
+                    }
                     if plan.level.isUltra, plan.target.bundle {
                         let code = LSRegisterURL(report.output as CFURL, true)
                         if code == noErr { report.changes.append("Refreshed Finder registration.") }
@@ -257,17 +275,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                     self.target = try? Target(report.output)
                     self.panel.heading.toolTip = report.output.path
-                    self.done(report)
+                    self.done(report, level: plan.level)
                 }
             }
         }
     }
 
-    func done(_ result: RepairReport) {
+    private func showChecks(_ notes: LaunchNotes, title: String, message: String) {
         let alert = NSAlert()
-        alert.messageText = result.warnings.isEmpty ? "Repair complete" : "Repair finished with notes"
-        let summary = result.inPlace ? "Original saved in Repairs." : "New copy in Repairs."
-        alert.informativeText = (result.changes + result.warnings + [summary]).joined(separator:"\n")
+        alert.messageText = title
+        alert.informativeText = message
+        alert.accessoryView = reportView(reportText(notes: notes))
+        alert.addButton(withTitle:"Done")
+        alert.beginSheetModal(for:window)
+    }
+
+    func done(_ result: RepairReport, level: Level) {
+        let alert = NSAlert()
+        let clear = result.warnings.isEmpty && (result.diagnostics?.warnings.isEmpty ?? true)
+        alert.messageText = clear ? "Repair complete" : "Repair finished with notes"
+        alert.informativeText = result.inPlace ? "Original saved in Repairs." : "New copy in Repairs."
+        alert.accessoryView = reportView(reportText(notes: result.diagnostics, changes: result.changes, warnings: result.warnings))
         alert.addButton(withTitle:"Done")
         alert.addButton(withTitle:"Show in Finder")
         alert.addButton(withTitle:result.inPlace ? "Show Backup" : "Show Repairs")
@@ -280,7 +308,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .alertThirdButtonReturn: NSWorkspace.shared.open(result.archive)
             case NSApplication.ModalResponse(rawValue: 1003) where canLaunch:
                 NSWorkspace.shared.openApplication(at: result.output, configuration: .init()) { _, err in
-                    if let err { DispatchQueue.main.async { self?.error(err.localizedDescription) } }
+                    if let err {
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            let message = "\(err.localizedDescription) (\((err as NSError).domain) \(err._code))"
+                            if level == .ultraPlusPlus, let notes = result.diagnostics {
+                                self.showChecks(notes, title: "macOS couldn’t launch the app", message: message)
+                            } else { self.error(message) }
+                        }
+                    }
                 }
             case NSApplication.ModalResponse(rawValue: 1003), NSApplication.ModalResponse(rawValue: 1004):
                 self?.privacy()

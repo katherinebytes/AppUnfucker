@@ -1,14 +1,6 @@
 import Foundation
 import Darwin
 
-enum Level: Int, CaseIterable {
-    case light, normal, really, ultra, ultraPlus
-    var title: String { ["Lightly Fucked", "Fucked", "REALLY Fucked", "Ultra", "Ultra+"][rawValue] }
-    var signs: Bool { self != .light }
-    var isUltra: Bool { self == .ultra || self == .ultraPlus }
-    var permissions: Bool { self == .really || isUltra }
-}
-
 struct RepairReport {
     let output: URL
     let archive: URL
@@ -16,6 +8,7 @@ struct RepairReport {
     let quarantined: Bool
     var changes: [String]
     var warnings: [String]
+    var diagnostics: LaunchNotes?
 }
 
 struct Tool {
@@ -43,6 +36,21 @@ enum DownloadMarker {
         if errno == ENOATTR || errno == ENOTSUP { return false }
         throw Problem("Can’t read the download metadata on \(file.lastPathComponent).")
     }
+
+    static func approved(_ file: URL) throws -> Bool {
+        let assessment = try Tool("/usr/sbin/spctl", [
+            "--assess", "--type", "execute", "--ignore-cache", "--no-cache", "--raw", file.path
+        ])
+        guard assessment.status == 0,
+              let result = try? PropertyListSerialization.propertyList(
+                  from: Data(assessment.message.utf8), format: nil
+              ) as? [String: Any],
+              result["assessment:verdict"] as? Bool == true,
+              let authority = result["assessment:authority"] as? [String: Any],
+              authority["assessment:authority:override"] == nil,
+              result["assessment:override"] == nil else { return false }
+        return true
+    }
 }
 
 struct Repair {
@@ -63,14 +71,19 @@ struct Repair {
 
     func run() throws -> RepairReport {
         try target.recheck()
-        guard target.correctName || level.isUltra else {
+        if level == .check {
+            guard !resetState && !resetPrivacy && !confirmedQuarantineRemoval else { throw Problem("Check only can’t change files.") }
+            return RepairReport(output: target.url, archive: store, inPlace: false, quarantined: false,
+                                changes: [], warnings: [], diagnostics: .inspect(target, library: library))
+        }
+        guard target.correctName || level.isUltra || level == .permissionsOnly else {
             throw Problem("Info.plist points at the wrong executable. Ultra can set it to \(target.binary.lastPathComponent).")
         }
-        guard !(resetState || resetPrivacy) || (target.resetID != nil && level.permissions) else {
+        guard !(resetState || resetPrivacy) || (target.resetID != nil && level.resets) else {
             throw Problem("There’s no safe bundle ID for a reset.")
         }
         let downloaded = try DownloadMarker.present(on: target.url)
-        let removing = level == .ultraPlus && downloaded
+        let removing = level.reviewsDownload && downloaded
         guard confirmedQuarantineRemoval == removing else {
             throw Problem("Review the file and confirm quarantine removal for this repair.")
         }
@@ -88,42 +101,45 @@ struct Repair {
             throw Problem("The source changed during the copy.")
         }
         var log = [String](), warnings = [String]()
-        let files = try inventory(staged)
         guard try DownloadMarker.present(on: staged) == downloaded else {
             throw Problem("The copy’s download metadata changed. Original left alone.")
         }
+        let deep = level == .ultraPlusPlus
+        if deep && work.bundle {
+            for framework in try FrameworkLinks.inspect(staged, repair: true) {
+                log.append("Rebuilt missing links in \(framework).")
+            }
+        }
+        let files = try inventory(staged)
 
         if level.isUltra {
-            guard let image = Executable.read(work.binary, full: true) else { throw Problem("Can’t read the executable headers.") }
-            if let minimum = work.plist["LSMinimumSystemVersion"] as? String,
-               !ProcessInfo.processInfo.isOperatingSystemAtLeast(version(minimum)) {
-                throw Problem("This app requires macOS \(minimum) or later.")
-            }
-            for message in try image.diagnose(work.binary) {
-                if message.hasPrefix("Couldn’t") || message.hasPrefix("Intel") { warnings.append(message) }
-                else { log.append(message) }
-            }
-            if !work.correctName {
+            if deep && work.bundle {
+                try BundleRepairs.repairEntry(staged, log: &log, warnings: &warnings)
+            } else if !work.correctName {
                 var dict = work.plist
                 dict["CFBundleExecutable"] = work.binary.lastPathComponent
                 try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0).write(to: work.infoFile)
                 log.append("Set CFBundleExecutable to \(work.binary.lastPathComponent).")
             }
-            if case let .script(_, crlf) = image, crlf {
-                var data = try Data(contentsOf: work.binary)
-                if let end = data.firstIndex(of: 10), end > 0 {
-                    data.remove(at: end - 1)
-                    try data.write(to: work.binary)
-                    log.append("Fixed the interpreter line ending.")
-                }
+            if case let .script(header) = Executable.read(work.binary) {
+                try BundleRepairs.fixHeader(header, at: work.binary, removeBOM: deep, log: &log)
             }
+            var notes = LaunchNotes()
+            try notes.compatibility(work, recursive: false)
+            if !deep {
+                log += notes.checks
+                warnings += notes.warnings
+            }
+        } else if !work.correctName {
+            warnings.append("The executable name is still wrong. Ultra can fix it.")
         }
 
         var attributesRemoved = 0, restored = 0
         var nested = [URL]()
+        var bundleExecutables = Set<String>()
         for (item, state) in files {
             // Finder metadata and resource forks are rejected by codesign (Apple QA1940).
-            for key in ["com.apple.FinderInfo", "com.apple.ResourceFork"] {
+            for key in level.clearsMetadata ? ["com.apple.FinderInfo", "com.apple.ResourceFork"] : [] {
                 if getxattr(item.path, key, nil, 0, 0, XATTR_NOFOLLOW) < 0 {
                     if errno == ENOATTR || errno == ENOTSUP { continue }
                     throw Problem("Couldn’t read \(key) on \(item.lastPathComponent).")
@@ -134,20 +150,38 @@ struct Repair {
             guard level.permissions else { continue }
             if state.folder {
                 if level.isUltra, item != staged,
-                   ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) { nested.append(item) }
+                   ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) {
+                    if deep && item.pathExtension.lowercased() != "framework" {
+                        try BundleRepairs.repairEntry(item, log: &log, warnings: &warnings)
+                    }
+                    // codesign treats a bundle's main executable as the bundle itself.
+                    // Defer it until all of its children have been processed.
+                    let info = item.appendingPathComponent("Contents/Info.plist")
+                    if let entry = try? attributes(info), entry.regular, entry.st_size < 16_777_216,
+                       let data = try? Data(contentsOf: info),
+                       let fields = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String:Any],
+                       let main = fields["CFBundleExecutable"] as? String, !main.contains("/") {
+                        bundleExecutables.insert(item.path + "/Contents/MacOS/" + main)
+                    }
+                    nested.append(item)
+                }
                 continue
             }
             // Finder and FileManager can spell the same directory /var or /private/var.
             let main = state.st_dev == work.originalBinary.st_dev && state.st_ino == work.originalBinary.st_ino
-            let helpers = ["/Contents/MacOS/", "/Contents/Helpers/", "/Contents/Library/LaunchServices/", "/Contents/Library/LoginItems/"]
-            let helper = helpers.contains(where: { item.path.contains($0) })
+            let helper = item.isHelperPath
             guard main || helper || level.isUltra, let kind = Executable.read(item) else { continue }
             var runnable = main
             switch kind {
             case .mach:
                 runnable = true
                 if level.isUltra && !main { nested.append(item) }
-            case .script: runnable = main || helper
+            case .script(let header):
+                runnable = main || helper
+                if deep && !main && helper {
+                    try BundleRepairs.fixHeader(header, at: item, removeBOM: true, log: &log)
+                    nested.append(item)
+                }
             case .library:
                 if level.isUltra && item.pathExtension == "dylib" { nested.append(item) }
             }
@@ -158,11 +192,14 @@ struct Repair {
                 restored += 1
             }
         }
-        log.append("Cleared \(attributesRemoved) signing-related extended attribute\(attributesRemoved == 1 ? "" : "s").")
+        if level.clearsMetadata {
+            log.append(attributesRemoved == 0 ? "No signing metadata needed clearing." :
+                "Cleared \(attributesRemoved) signing-related extended attribute\(attributesRemoved == 1 ? "" : "s").")
+        }
         if level.permissions { log.append("Restored execute permission on \(restored) file\(restored == 1 ? "" : "s").") }
         if level.signs {
             var signed = 0
-            for item in nested.sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) {
+            for item in nested.sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) where !bundleExecutables.contains(item.path) {
                 if try signIfNeeded(item) { signed += 1 }
             }
             if !work.bundle, case .script = Executable.read(staged) {
@@ -174,7 +211,7 @@ struct Repair {
         }
         if !fm.isExecutableFile(atPath: work.binary.path) {
             if level.permissions { throw Problem("Execute permission is still missing. Check the volume’s permissions.") }
-            warnings.append("The executable still needs permission to run. Try REALLY Fucked.")
+            warnings.append("The executable still needs permission to run. Try Permissions.")
         }
         guard try DownloadMarker.present(on: staged) == downloaded else {
             throw Problem("Download metadata changed. Original left alone.")
@@ -182,7 +219,7 @@ struct Repair {
         if removing {
             try clearApprovedDownload(at: staged)
             log.append("Gatekeeper accepted the repaired copy. Removed its quarantine marker.")
-        } else if level == .ultraPlus {
+        } else if level.reviewsDownload {
             log.append("No quarantine marker on the selected item.")
         }
         let quarantined = try DownloadMarker.present(on: staged)
@@ -217,26 +254,22 @@ struct Repair {
         } else if resetPrivacy || resetState {
             report.warnings.append("Skipped resets because the original was left in place.")
         }
+        if deep {
+            do {
+                report.diagnostics = .inspect(try Target(report.output), library: library, original: target)
+            } catch { report.warnings.append("Couldn’t recheck the result. \(error.localizedDescription)") }
+        }
         return report
     }
 
     // Only the top-level item under review. Never apply this to the bundle inventory.
     private func clearApprovedDownload(at staged: URL) throws {
         let reviewed = try Target(staged)
-        let assessment = try Tool("/usr/sbin/spctl", [
-            "--assess", "--type", "execute", "--ignore-cache", "--no-cache", "--raw", staged.path
-        ])
-        guard assessment.status == 0,
-              let result = try? PropertyListSerialization.propertyList(
-                  from: Data(assessment.message.utf8), format: nil
-              ) as? [String: Any],
-              result["assessment:verdict"] as? Bool == true,
-              let authority = result["assessment:authority"] as? [String: Any],
-              authority["assessment:authority:override"] == nil,
-              result["assessment:override"] == nil else {
-            throw Problem("Gatekeeper didn’t approve this copy. Nothing was changed. Use Ultra to repair it with quarantine intact.")
+        guard try DownloadMarker.approved(staged) else {
+            throw Problem("Gatekeeper didn’t approve this copy. Nothing was changed. Get a trusted build from the developer.")
         }
-        try reviewed.recheck()
+        do { try reviewed.recheck() }
+        catch { throw Problem("The staged copy changed during the Gatekeeper check. Nothing was changed in the original.") }
         try (staged as NSURL).setResourceValue(NSNull(), forKey: .quarantinePropertiesKey)
     }
 

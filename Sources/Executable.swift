@@ -42,43 +42,43 @@ struct Slice {
         }
     }
 
-    func check(at binary: URL) throws -> [String] {
-        var deps = [String](), paths = [String]()
+    struct Imports {
+        var libraries = [String]()
+        var paths = [String]()
+    }
+
+    func imports() throws -> Imports {
+        var result = Imports()
         var pos = 0
+        let damaged = Problem("Damaged Mach-O load commands.")
         while pos < commands.count {
-            guard let cmd = commands.word(pos), let len = commands.word(pos+4),
-                  len >= 8, pos + Int(len) <= commands.count else { throw Problem("Damaged Mach-O load commands.") }
+            guard let cmd = commands.word(pos), let len = commands.word(pos + 4),
+                  len >= 8, pos + Int(len) <= commands.count else { throw damaged }
             let end = pos + Int(len)
-            if cmd == 0x32 || cmd == 0x24 { // LC_BUILD_VERSION, LC_VERSION_MIN_MACOSX
+            switch cmd {
+            case 0x32, 0x24: // LC_BUILD_VERSION, LC_VERSION_MIN_MACOSX
+                guard len >= (cmd == 0x32 ? 24 : 16) else { throw damaged }
                 if cmd == 0x32, let platform = commands.word(pos + 8), ![1,6].contains(platform) {
                     throw Problem("This executable was built for a different platform. Get the Mac version.")
                 }
-                if let min = commands.word(pos + (cmd == 0x32 ? 12 : 8)) {
-                    let required = "\(min >> 16).\((min >> 8) & 255).\(min & 255)"
-                    if !ProcessInfo.processInfo.isOperatingSystemAtLeast(version(required)) {
-                        throw Problem("This binary needs macOS \(required) or newer.")
-                    }
+                guard let min = commands.word(pos + (cmd == 0x32 ? 12 : 8)) else { throw damaged }
+                let required = "\(min >> 16).\((min >> 8) & 255).\(min & 255)"
+                if !ProcessInfo.processInfo.isOperatingSystemAtLeast(version(required)) {
+                    throw Problem("This binary needs macOS \(required) or newer.")
                 }
-            }
-            if [0xc, 0x8000001f, 0x8000001c].contains(cmd),
-               let offset = commands.word(pos+8), offset < len {
-                let string = String(decoding: commands[(pos+Int(offset))..<end].prefix { $0 != 0 }, as: UTF8.self)
-                if cmd == 0x8000001c { paths.append(string) } else { deps.append(string) }
+            case 0xc, 0x8000001f, 0x80000023, 0x8000001c: // load, re-export, upward, rpath. Weak imports are optional.
+                let path = cmd == 0x8000001c
+                let header: UInt32 = path ? 12 : 24
+                guard len > header, let offset = commands.word(pos + 8), offset >= header, offset < len else { throw damaged }
+                let bytes = commands[(pos + Int(offset))..<end]
+                guard let nul = bytes.firstIndex(of: 0), nul > bytes.startIndex,
+                      let name = String(bytes: bytes[..<nul], encoding: .utf8) else { throw damaged }
+                if path { result.paths.append(name) } else { result.libraries.append(name) }
+            default: break
             }
             pos = end
         }
-        let base = binary.deletingLastPathComponent().path
-        func expand(_ path: String) -> String {
-            path.replacingOccurrences(of: "@executable_path", with: base)
-                .replacingOccurrences(of: "@loader_path", with: base)
-        }
-        let missing = deps.filter { dep in
-            let candidates = dep.hasPrefix("@rpath/") ? paths.map { $0 + dep.dropFirst(6) } : [dep]
-            return !candidates.map(expand).contains {
-                $0.hasPrefix("/System/") || $0.hasPrefix("/usr/lib/") || FileManager.default.fileExists(atPath: $0)
-            }
-        }
-        return missing.map { "Couldn’t locate \($0). Check the app’s libraries." }
+        return result
     }
 }
 
@@ -90,10 +90,30 @@ private extension Data {
     }
 }
 
+struct ScriptHeader {
+    let interpreter: String
+    let arguments: [String]
+    let hasBOM: Bool
+    let crlf: Bool
+
+    init?(_ data: Data) {
+        hasBOM = data.starts(with: [0xef, 0xbb, 0xbf])
+        let header = data.dropFirst(hasBOM ? 3 : 0)
+        guard header.starts(with: [35, 33]) else { return nil }
+        let line = header.dropFirst(2).prefix { $0 != 10 }
+        guard line.count < 1024, !line.contains(0), let text = String(bytes: line, encoding: .utf8) else { return nil }
+        let words = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard let path = words.first, path.hasPrefix("/") else { return nil }
+        interpreter = path
+        arguments = Array(words.dropFirst())
+        crlf = line.last == 13
+    }
+}
+
 enum Executable {
-    case script(String, Bool)
+    case script(ScriptHeader)
     case mach([Slice])
-    case library
+    case library([Slice])
 
     var runnable: Bool { if case .library = self { return false }; return true }
 
@@ -107,12 +127,7 @@ enum Executable {
             return try? handle.read(upToCount: count)
         }
         guard let head = bytes(0, 4096), let magic = head.word(0, big: true) else { return nil }
-        if head.starts(with: [35,33]) {
-            let line = head.dropFirst(2).prefix { $0 != 10 }
-            guard !line.contains(0), let name = String(bytes: line, encoding: .utf8)?.split(whereSeparator: { $0.isWhitespace }).first,
-                  name.hasPrefix("/") else { return nil }
-            return .script(String(name), line.last == 13)
-        }
+        if let header = ScriptHeader(head) { return .script(header) }
 
         var offsets: [UInt64] = [0]
         if magic == 0xcafebabe || magic == 0xcafebabf {
@@ -126,41 +141,32 @@ enum Executable {
             }
         } else if magic != 0xcffaedfe { return nil }
         var slices: [Slice] = []
+        var library: Bool?
+        var budget = 16 * 1024 * 1024
         for offset in offsets {
             guard let h = offset == 0 ? head : bytes(offset, 32), h.word(0) == 0xfeedfacf,
                   let cpu = h.word(4), let type = h.word(12),
                   let length = h.word(20), length > 0, length <= 8_388_608,
                   offset + 32 + UInt64(length) <= UInt64(info.st_size) else { return nil }
-            if type == 6 || type == 8 { return .library }
-            guard type == 2 else { return nil }
+            let isLibrary = type == 6 || type == 8
+            guard (type == 2 || isLibrary), library == nil || library == isLibrary,
+                  Int(length) <= budget else { return nil }
+            budget -= Int(length)
+            library = isLibrary
             let commands = full ? bytes(offset + 32, Int(length)) : Data()
             guard let commands, !full || commands.count == Int(length) else { return nil }
             slices.append(Slice(cpu: cpu, commands: commands))
         }
-        return slices.isEmpty ? nil : .mach(slices)
+        guard let library else { return nil }
+        return library ? .library(slices) : .mach(slices)
     }
 
-    func diagnose(_ file: URL) throws -> [String] {
-        switch self {
-        case .library: throw Problem("Choose the executable instead of its library.")
-        case .script(let interpreter, _):
-            guard FileManager.default.isExecutableFile(atPath: interpreter) else {
-                throw Problem("The script needs \(interpreter). Install its interpreter first.")
-            }
-            return ["Found \(interpreter)."]
-        case .mach(let slices):
-            #if arch(arm64)
-            let supported = ["arm64", "x86_64"]
-            #else
-            let supported = ["x86_64"]
-            #endif
-            guard let slice = supported.compactMap({ arch in slices.first { $0.arch == arch } }).first else {
-                throw Problem("This CPU can’t run the selected binary. Get a compatible Mac build.")
-            }
-            var notes = ["Checked \(slice.arch) load commands."]
-            if slice.arch != supported.first { notes.append("Intel build. You’ll need Rosetta on Apple silicon.") }
-            return try notes + slice.check(at: file)
-        }
+    var preferredSlice: Slice? {
+        guard case .mach(let slices) = self else { return nil }
+        #if arch(arm64)
+        if let native = slices.first(where: { $0.arch == "arm64" }) { return native }
+        #endif
+        return slices.first { $0.arch == "x86_64" }
     }
 }
 
@@ -169,6 +175,7 @@ struct Target {
     let original: stat
     let binary: URL
     let originalBinary: stat
+    let originalInfo: stat?
     let bundle: Bool
     let plist: [String: Any]
     let correctName: Bool
@@ -202,10 +209,13 @@ struct Target {
             let contents = url.appendingPathComponent("Contents")
             let path = contents.appendingPathComponent("Info.plist")
             let dir = contents.appendingPathComponent("MacOS")
-            guard try attributes(contents).folder, try attributes(path).regular, try attributes(path).st_size < 16_777_216, try attributes(dir).folder,
+            guard try attributes(contents).folder else { throw Problem("Missing or invalid Contents folder.") }
+            let metadata = try attributes(path)
+            guard metadata.regular, metadata.st_size < 16_777_216, try attributes(dir).folder,
                   let dict = try PropertyListSerialization.propertyList(from: Data(contentsOf: path), format: nil) as? [String:Any] else {
                 throw Problem("Missing or invalid Contents/Info.plist or Contents/MacOS.")
             }
+            originalInfo = metadata
             plist = dict
             let name = dict["CFBundleExecutable"] as? String ?? ""
             guard !name.contains("/"), !name.contains("\0"), name != ".", name != ".." else {
@@ -225,6 +235,7 @@ struct Target {
                 correctName = false
             }
         } else if info.regular, Executable.read(url)?.runnable == true {
+            originalInfo = nil
             binary = url
             plist = [:]
             correctName = true
@@ -235,9 +246,26 @@ struct Target {
         guard !originalBinary.privileged else { throw Problem("Can’t modify privileged binaries.") }
     }
 
-    func recheck() throws {
+    // The Open panel can update directory metadata after delivering an app URL.
+    // Take a new snapshot before showing the review. Once shown, require the exact snapshot.
+    func snapshotForReview() throws -> Target {
         let now = try Target(url)
-        guard original.sameFile(as: now.original), originalBinary.sameFile(as: now.originalBinary), id == now.id, binary == now.binary,
-              correctName == now.correctName else { throw Problem("The target changed. Choose it again.") }
+        let dir = now.original
+        let sameDirectory = bundle && dir.folder && original.st_dev == dir.st_dev && original.st_ino == dir.st_ino
+            && original.st_uid == dir.st_uid && original.st_gid == dir.st_gid && original.st_mode == dir.st_mode
+            && original.st_size == dir.st_size && original.st_mtimespec.tv_sec == dir.st_mtimespec.tv_sec
+            && original.st_mtimespec.tv_nsec == dir.st_mtimespec.tv_nsec
+        guard original.sameFile(as: dir) || sameDirectory,
+              originalBinary.sameFile(as: now.originalBinary), id == now.id, binary == now.binary,
+              correctName == now.correctName else { throw Problem("\(url.lastPathComponent) changed. Choose it again.") }
+        if let old = originalInfo {
+            guard let current = now.originalInfo, old.sameFile(as: current) else { throw Problem("Info.plist changed. Choose the app again.") }
+        }
+        return now
+    }
+
+    func recheck() throws {
+        let now = try snapshotForReview()
+        guard original.sameFile(as: now.original) else { throw Problem("The metadata on \(url.lastPathComponent) changed after review. Choose it again.") }
     }
 }
