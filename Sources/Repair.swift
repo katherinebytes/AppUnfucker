@@ -123,7 +123,8 @@ struct Repair {
                    ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) { nested.append(item) }
                 continue
             }
-            let main = item.path == work.binary.path
+            // Finder and FileManager can spell the same directory /var or /private/var.
+            let main = state.st_dev == work.originalBinary.st_dev && state.st_ino == work.originalBinary.st_ino
             let helpers = ["/Contents/MacOS/", "/Contents/Helpers/", "/Contents/Library/LaunchServices/", "/Contents/Library/LoginItems/"]
             let helper = helpers.contains(where: { item.path.contains($0) })
             guard main || helper || level == .ultra, let kind = Executable.read(item) else { continue }
@@ -200,6 +201,7 @@ struct Repair {
     private func inventory(_ root: URL) throws -> [(URL, stat)] {
         var items = [(root, try attributes(root))]
         guard items[0].1.folder else { return items }
+        let canonical = root.resolvingSymlinksInPath().path + "/"
         var failure: Error?
         guard let walk = fm.enumerator(at: root, includingPropertiesForKeys: nil, errorHandler: { _, error in
             failure = error
@@ -209,7 +211,7 @@ struct Repair {
             let state = try attributes(item)
             if state.link {
                 let link = try fm.destinationOfSymbolicLink(atPath: item.path)
-                guard !link.hasPrefix("/"), item.resolvingSymlinksInPath().path.hasPrefix(root.path + "/"),
+                guard !link.hasPrefix("/"), item.resolvingSymlinksInPath().path.hasPrefix(canonical),
                       fm.fileExists(atPath: item.path) else { throw Problem("Broken or external link at \(item.lastPathComponent).") }
                 continue
             }
@@ -236,9 +238,9 @@ struct Repair {
             throw Problem("Can’t check \(item.lastPathComponent). \(signature.message.prefix(300))")
         }
         let result = try Tool("/usr/bin/codesign", options + [item.path])
-        guard result.status == 0 else { throw Problem("Couldn’t sign \(item.lastPathComponent). \(result.message.prefix(450))") }
+        guard result.status == 0 else { throw Problem("Couldn’t sign \(item.lastPathComponent). \(result.message.suffix(450))") }
         let check = try Tool("/usr/bin/codesign", verify)
-        guard check.status == 0 else { throw Problem("Verification failed. \(check.message.prefix(450))") }
+        guard check.status == 0 else { throw Problem("Verification failed. \(check.message.suffix(450))") }
         return true
     }
 
