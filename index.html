@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <meta name="description" content="Right-click a Mac app or executable in Finder to fix signing, permissions and launch problems.">
+  <meta name="description" content="Check why a Mac app won’t open, fix permissions and signatures, and repair helpers and frameworks.">
   <meta property="og:title" content="App Unfucker · k8i.xyz">
   <meta property="og:description" content="Fix Mac apps and executables that won’t open.">
   <title>App Unfucker · k8i.xyz</title>
@@ -123,7 +123,7 @@ h2 {
 
 .project-list li {
   display: grid;
-  grid-template-columns: minmax(176px, 1fr) minmax(0, 2fr) minmax(96px, auto);
+  grid-template-columns: minmax(8.75rem, 28.5%) minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 20px;
   min-height: 66px;
@@ -157,7 +157,7 @@ h3 {
 
 .contact-list a {
   display: block;
-  inline-size: 118px;
+  inline-size: 7.375rem;
   padding: 8px 12px 7px;
   color: inherit;
   text-align: center;
@@ -183,9 +183,8 @@ h3 {
 
 @media (max-width: 1060px) {
   .sheet { width: calc(100% - 64px); }
-  .projects, .contact { grid-template-columns: max(144px, 16%) minmax(0, 1fr); }
+  .projects, .contact { grid-template-columns: max(9rem, 16%) minmax(0, 1fr); }
   .project-list li {
-    grid-template-columns: minmax(136px, 1fr) minmax(0, 2fr) minmax(80px, auto);
     column-gap: 12px;
   }
 }
@@ -245,6 +244,15 @@ a:hover { text-decoration: underline; }
 @media (max-width: 720px) {
   .controls li { grid-template-columns: 1fr; }
   .controls li p { grid-column: 1; }
+}
+
+.levels li p { grid-column: 2; }
+.levels kbd { color: var(--accent); font: 600 1rem/1.5 var(--plex-mono); }
+.preview + .preview { border: 0; padding-top: 0; }
+@media (max-width: 720px) {
+  .levels li { grid-template-columns: minmax(0, 1fr) auto; }
+  .levels li p { grid-column: 1 / -1; }
+  .levels kbd { grid-column: 2; grid-row: 1; }
 }
 
 html {
@@ -1090,8 +1098,8 @@ return startPortfolio("https://k8i.xyz", function createScene(canvas, dark) {
         <div>
           <ul class="project-list">
             <li>
-              <h3>macOS 13+</h3>
-              <p>Apple silicon and Intel</p>
+              <h3><a href="https://github.com/katherinebytes/AppUnfucker/releases/tag/v1.4.0">v1.4.0</a></h3>
+              <p>macOS 13+ · Apple silicon and Intel</p>
               <a class="get" href="https://github.com/katherinebytes/AppUnfucker/releases/latest/download/AppUnfucker-macOS-Universal.zip" aria-label="Download App Unfucker for Mac">.zip ↓</a>
             </li>
           </ul>
@@ -1101,12 +1109,22 @@ return startPortfolio("https://k8i.xyz", function createScene(canvas, dark) {
       <section class="projects controls" aria-labelledby="how">
         <h2 id="how">Use it</h2>
         <ul class="project-list">
-          <li><h3>Finder</h3><p>Right-click an executable and pick Open With → App Unfucker. For an app, use Services → Open in App Unfucker.</p></li>
-          <li><h3>Unfuck</h3><p>Pick a level and review the changes. Only use it on files you trust. File → Show Repairs in Finder opens the backups.</p></li>
-          <li><h3>Ultra</h3><p>⌘4 checks compatibility, fixes broken helpers and updates Finder’s app list.</p></li>
-          <li><h3>Ultra+</h3><p>⌘5 adds quarantine removal for trusted downloads. Both Ultra+ and Ultra++ need your confirmation and Gatekeeper’s approval.</p></li>
-          <li><h3>Ultra++</h3><p>⌘6 traces nested libraries, checks the last crash and repairs missing framework links and broken scripts. It tells you what still needs fixing.</p></li>
+          <li><h3>Finder</h3><p>Right-click an app and pick Services → Open in App Unfucker. For an executable, use Open With → App Unfucker. You can also drop either on the window.</p></li>
+          <li><h3>Unfuck</h3><p>Quit the app you’re fixing. Click a level to see what it’ll do, then click Unfuck to review the changes. File → Show Repairs in Finder opens your backups.</p></li>
         </ul>
+      </section>
+      <section class="projects controls" aria-labelledby="levels">
+        <h2 id="levels">Levels</h2>
+        <div>
+          <ul class="project-list levels">
+            <li><h3>Check</h3><p>Checks permissions, signatures, quarantine and compatibility. Traces libraries and looks up the last crash.</p><kbd>⌘0</kbd></li>
+            <li><h3>Permissions</h3><p>Makes the file and its helpers executable. Handy for “permission denied”.</p><kbd>⌘1</kbd></li>
+            <li><h3>Repair</h3><p>The default. Fixes permissions and script headers, clears Finder info and resource forks, and signs unsigned or broken code.</p><kbd>⌘2</kbd></li>
+            <li><h3>Ultra</h3><p>Runs Repair, fixes app entries, helpers and missing framework links, then registers the app with Finder. Checks the result and looks up the last crash.</p><kbd>⌘3</kbd></li>
+          </ul>
+          <p class="preview">In Repair and Ultra you can tick the boxes to archive caches and saved windows, reset privacy permissions or remove quarantine after Gatekeeper approval.</p>
+          <p class="preview">If a developer signature fails, you’ll get a <a href="https://github.com/katherinebytes/AppUnfucker#downloads">Sign Locally</a> option. Use it if you know why it broke and trust that copy. Local signing keeps quarantine in place and can break Keychain access or updates.</p>
+        </div>
       </section>
     </main>
     <footer class="contact" aria-labelledby="links">
