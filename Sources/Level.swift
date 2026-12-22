@@ -1,85 +1,80 @@
 import Foundation
 
 enum Level: Int, CaseIterable {
-    case check, light, permissionsOnly, normal, really, ultra, ultraPlus, ultraPlusPlus
+    case check, permissions, repair, ultra
 
-    static let recommended = Level.really
+    static let recommended = Level.repair
 
     var title: String {
-        ["Check only", "Lightly Fucked", "Permissions", "Fucked", "REALLY Fucked", "Ultra", "Ultra+", "Ultra++"][rawValue]
-    }
-
-    // Keep the shortcuts from 1.1 even when inserting stops in the slider.
-    var key: String { ["0", "1", "p", "2", "3", "4", "5", "6"][rawValue] }
-    var shortcut: String { "⌘" + key.uppercased() }
-    var purpose: String {
         switch self {
-        case .check: return "Find out why it won’t open"
-        case .light: return "Clean up signing metadata"
-        case .permissionsOnly: return "Make it executable"
-        case .normal: return "Repair the signature"
-        case .really: return "Fix signing and permissions"
-        case .ultra: return "Check compatibility and repair"
-        case .ultraPlus: return "Repair a trusted download"
-        case .ultraPlusPlus: return "Repair and diagnose launch failures"
-        }
-    }
-    var signs: Bool { self == .normal || resets }
-    var clearsMetadata: Bool { self == .light || signs }
-    var permissions: Bool { self == .permissionsOnly || resets }
-    var resets: Bool { self == .really || isUltra }
-    var isUltra: Bool { self == .ultra || reviewsDownload }
-    var reviewsDownload: Bool { self == .ultraPlus || self == .ultraPlusPlus }
-
-    var tip: String {
-        switch self {
-        case .check: return "Nothing changes and the selected file stays closed."
-        case .light: return "Start here if signing fails after copying an app."
-        case .permissionsOnly: return "Try this if Terminal says “permission denied”."
-        case .normal: return "Valid signatures stay intact."
-        case .really: return "You choose which resets to include."
-        case .ultra: return "Try this if an app can’t find its own executable."
-        case .ultraPlus: return "Only for downloads you trust. Check the path first."
-        case .ultraPlusPlus: return "The report lists anything that still needs a fix."
+        case .check: return "Check"
+        case .permissions: return "Permissions"
+        case .repair: return "Repair"
+        case .ultra: return "Ultra"
         }
     }
 
-    // These are also the actions shown in the confirmation sheet.
-    func actions(bare: Bool, script: Bool, includeOptions: Bool = true) -> [String] {
+    var key: String { String(rawValue) }
+    var shortcut: String { "⌘" + key }
+    var signs: Bool { self == .repair || self == .ultra }
+
+    func purpose(bare: Bool, script: Bool) -> String {
+        switch self {
+        case .check: return "Diagnose launch problems"
+        case .permissions: return "Restore execute permission"
+        case .repair: return bare && script ? "Fix permissions and the script header" : "Fix permissions and signatures"
+        case .ultra:
+            if !bare { return "Repair the app and its embedded code" }
+            return script ? "Repair the script and check its interpreter" : "Repair the file and trace its libraries"
+        }
+    }
+
+    func tip(bare: Bool, downloaded: Bool = false) -> String {
+        if downloaded && signs { return "Review quarantine removal for this download." }
+        switch self {
+        case .check: return "Select and copy details from the launch report."
+        case .permissions: return "Use this for “permission denied” errors."
+        case .repair: return bare ? "Review the file path before repair." : "Choose optional resets before repair."
+        case .ultra: return "Review the launch report after repair."
+        }
+    }
+
+    // Shared by the slider and the review sheet. Optional actions have their own controls.
+    func actions(bare: Bool, script: Bool) -> [String] {
         let canSign = !bare || !script
         if self == .check {
-            var rows = [script ? "Check the script header and interpreter" : "Check the CPU and macOS version",
-                        "Check execute permission and quarantine"]
+            var rows = ["Check execute permission and quarantine"]
             if canSign { rows.append("Verify the code signature") }
-            if !script { rows.append("Trace required libraries and frameworks") }
-            if !bare { rows.append("Check bundled helpers and framework links") }
-            rows.append("Read the latest matching crash report")
+            if script {
+                rows.append("Check the script header and interpreter")
+            } else {
+                rows += ["Check CPU and macOS compatibility", "Trace required libraries and frameworks"]
+            }
+            if !bare { rows.append("Check helpers and framework links") }
+            rows.append("Find the latest matching crash report")
             return rows
         }
-        if self == .permissionsOnly {
-            return [bare ? "Restore your permission to run this file" : "Restore execute permission on the app",
-                    bare ? "Keep the file contents and metadata" : "Restore permission to run its helpers",
-                    "Leave signatures and app data alone"]
+
+        var rows = [bare ? "Make this file executable" : "Make the app and its helpers executable"]
+        if self == .permissions { return rows }
+        rows.append("Clear Finder info and resource forks")
+        if canSign {
+            rows.append("Sign unsigned code and fix ad hoc signatures")
+            rows.append("Offer local signing for invalid developer signatures")
         }
-        var rows = ["Clear Finder info and resource forks"]
-        if signs && canSign { rows.append("Sign unsigned code and fix ad hoc signatures") }
-        if permissions { rows.append(bare ? "Restore your permission to run this file" : "Make the app and its helpers executable") }
-        if self == .light { rows.append("Keep signatures, permissions and quarantine") }
-        if self == .normal && !canSign { rows.append("Standalone scripts don’t need signing") }
-        if isUltra {
-            if script {
-                rows.append("Check the interpreter and fix the first line")
-            } else {
-                rows.append("Check the CPU, macOS and required libraries")
+        if script { rows.append("Fix the script’s interpreter line") }
+        if self == .ultra {
+            if !bare {
+                rows += ["Fix app entries, helper scripts and framework links",
+                         "Repair embedded code and register the app in Finder"]
             }
-            if !bare { rows.append("Fix app entries and refresh Finder’s app list") }
+            if script {
+                rows.append("Verify the interpreter and its command")
+            } else {
+                rows.append("Check CPU, macOS and library dependencies")
+            }
+            rows.append("Recheck the repair and look up crash reports")
         }
-        if self == .ultraPlusPlus {
-            if !bare { rows.append("Fix scripts and missing framework links") }
-            rows.append(script ? "Remove stray header bytes and check crashes" : "Trace nested libraries and check crash reports")
-        }
-        if includeOptions && resets && !bare { rows.append("Optionally reset caches, saved state and privacy") }
-        if includeOptions && reviewsDownload { rows.append("Clear quarantine only if Gatekeeper approves") }
         return rows
     }
 }

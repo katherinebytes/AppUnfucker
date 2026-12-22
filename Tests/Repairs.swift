@@ -20,9 +20,9 @@ struct Tests {
             do { try run() } catch { try check(title, true); return }
             throw Problem("Expected rejection — " + title)
         }
-        func fix(_ file: URL, _ level: Level, state: Bool = false, confirm: Bool = false) throws -> RepairReport {
+        func fix(_ file: URL, _ level: Level, state: Bool = false, confirm: Bool = false, local: Bool = false) throws -> RepairReport {
             try Repair(target: Target(file), level: level, resetState: state, resetPrivacy: false,
-                       confirmedQuarantineRemoval: confirm, library: library).run()
+                       confirmedQuarantineRemoval: confirm, confirmedLocalSigning: local, library: library).run()
         }
         let bin = root.appendingPathComponent("Hello '$(exit 2)'")
         let source = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -36,21 +36,19 @@ struct Tests {
         try check("attach Finder metadata", setxattr(bin.path, "com.apple.FinderInfo", "TEXTTEST000000000000000000000000", 32, 0, 0) == 0)
         let flag = "0081;60479401;Fixture;"
         try check("attach quarantine", setxattr(bin.path, "com.apple.quarantine", flag, flag.utf8.count, 0, 0) == 0)
-        let light = try fix(bin, .light)
-        try check("light clears Finder metadata", getxattr(bin.path, "com.apple.FinderInfo", nil, 0, 0, 0) < 0)
-        try check("light leaves permissions alone", !fm.isExecutableFile(atPath: bin.path))
-        let original = light.archive.appendingPathComponent(bin.lastPathComponent)
+        let result = try fix(bin, .repair)
+        try check("Repair clears Finder metadata", getxattr(bin.path, "com.apple.FinderInfo", nil, 0, 0, 0) < 0)
+        let original = result.archive.appendingPathComponent(bin.lastPathComponent)
         try check("original retains metadata", getxattr(original.path, "com.apple.FinderInfo", nil, 0, 0, 0) == 32)
-        _ = try fix(bin, .normal)
-        try check("normal signs unsigned executable", try Tool("/usr/bin/codesign", ["--verify", "--strict", bin.path]).status == 0)
-        let result = try fix(bin, .ultra)
-        try check("ultra restores execute permission", fm.isExecutableFile(atPath: bin.path))
-        try check("Ultra preserves quarantine", try DownloadMarker.present(on: bin) && result.quarantined && !result.warnings.isEmpty)
-        try reject("Ultra+ requires confirmation for this item") { _ = try fix(bin, .ultraPlus) }
-        try reject("other modes cannot remove quarantine") { _ = try fix(bin, .ultra, confirm: true) }
+        try check("original retains permissions", !fm.isExecutableFile(atPath: original.path))
+        try check("Repair signs unsigned executable", try Tool("/usr/bin/codesign", ["--verify", "--strict", bin.path]).status == 0)
+        try check("Repair restores execute permission", fm.isExecutableFile(atPath: bin.path))
+        try check("Repair defaults to keeping quarantine", try DownloadMarker.present(on: bin) && result.quarantined && !result.warnings.isEmpty)
+        try reject("Permissions cannot remove quarantine") { _ = try fix(bin, .permissions, confirm: true) }
+        try reject("Check cannot remove quarantine") { _ = try fix(bin, .check, confirm: true) }
         let quarantinedBinary = try Target(bin)
         do {
-            _ = try fix(bin, .ultraPlus, confirm: true)
+            _ = try fix(bin, .repair, confirm: true)
             throw Problem("Expected assessment to reject the ad hoc test executable")
         } catch let problem as Problem where problem.localizedDescription.contains("Gatekeeper") {
             try check("rejected executable stays quarantined", try DownloadMarker.present(on: bin))
@@ -58,11 +56,11 @@ struct Tests {
         try quarantinedBinary.recheck()
         let script = root.appendingPathComponent("z.command")
         try Data("#!/bin/sh\r\necho OK\n".utf8).write(to: script)
-        _ = try fix(script, .ultra)
+        _ = try fix(script, .repair)
         try check("fixes CRLF and runs our own script", try Tool(script.path, []).message == "OK")
-        let clean = try fix(script, .ultraPlus)
-        try check("Ultra+ reports a missing marker", !clean.quarantined && clean.changes.contains("No quarantine marker on the selected item."))
-        try reject("confirmation can’t carry over to another item") { _ = try fix(script, .ultraPlus, confirm: true) }
+        let clean = try fix(script, .ultra)
+        try check("Ultra reports a missing marker", !clean.quarantined && clean.changes.contains("No quarantine marker on the selected item."))
+        try reject("confirmation can’t carry over to another item") { _ = try fix(script, .repair, confirm: true) }
         let app = root.appendingPathComponent("Fixture.app")
         let exe = app.appendingPathComponent("Contents/MacOS/Test")
         try fm.createDirectory(at: exe.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -83,7 +81,7 @@ struct Tests {
         try plist("Test", id: id, minimum: "999.0")
         try reject("refuses incompatible deployment target") { _ = try fix(app, .ultra) }
         try plist("Wrong", id: id)
-        try reject("ordinary modes don’t guess") { _ = try fix(app, .really) }
+        try reject("ordinary modes don’t guess") { _ = try fix(app, .repair) }
         try check("remove executable bit", chmod(exe.path, 0o644) == 0)
         let cache = library.appendingPathComponent("Caches/" + id)
         let saved = library.appendingPathComponent("Saved Application State/" + id + ".savedState")
@@ -98,7 +96,7 @@ struct Tests {
         let resource = app.appendingPathComponent("Contents/Resources/photo.png")
         try fm.createDirectory(at: resource.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("test".utf8).write(to: resource)
-        _ = try fix(app, .really)
+        _ = try fix(app, .repair)
         try check("re-signs broken local signature, leaves resources non-executable", !fm.isExecutableFile(atPath: resource.path) && (try Tool("/usr/bin/codesign", ["--verify", "--strict", app.path])).status == 0)
         let helper = app.appendingPathComponent("Contents/Helpers/Tiny Helper")
         try fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -109,6 +107,32 @@ struct Tests {
         try check("restored helper runs", try Tool(helper.path, []).message == "OK")
         try check("nested code is signed", try Tool("/usr/bin/codesign", ["--verify", "--strict", helper.path]).status == 0)
         try check("outer app is signed", try Tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", app.path]).status == 0)
+        // Wrap a copy of signed code in a different resource envelope. Only our
+        // own fixture executable is launched, never the mismatched helper.
+        let host = root.appendingPathComponent("Host.app")
+        try fm.copyItem(at: app, to: host)
+        let child = host.appendingPathComponent("Contents/Helpers/Mismatch.app")
+        let childExe = child.appendingPathComponent("Contents/MacOS/Test")
+        try fm.createDirectory(at: childExe.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: childExe)
+        try fm.copyItem(at: app.appendingPathComponent("Contents/Info.plist"), to: child.appendingPathComponent("Contents/Info.plist"))
+        try Data("mismatch".utf8).write(to: child.appendingPathComponent("Contents/PkgInfo"))
+        let untouched = try Data(contentsOf: childExe)
+        do {
+            _ = try fix(host, .ultra)
+            throw Problem("Expected a local signing prompt")
+        } catch let invalid as InvalidDeveloperSignature {
+            try check("identifies the invalid nested signature", invalid.item == child.lastPathComponent)
+        }
+        try check("no replacement without confirmation", try Data(contentsOf: childExe) == untouched)
+        try reject("check only cannot sign locally") { _ = try fix(host, .check, local: true) }
+        try reject("local signing cannot reset state") { _ = try fix(host, .repair, state: true, local: true) }
+        try reject("local signing cannot clear quarantine") { _ = try fix(host, .ultra, confirm: true, local: true) }
+        let local = try fix(host, .ultra, local: true)
+        try check("local repair verifies inside out", try Tool("/usr/bin/codesign", ["--verify", "--deep", "--strict", local.output.path]).status == 0)
+        try check("invalid helper now signed locally", try Tool("/usr/bin/codesign", ["-dvv", child.path]).message.contains("Signature=adhoc"))
+        try check("local repair keeps the exact original helper", try Data(contentsOf: local.archive.appendingPathComponent("Host.app/Contents/Helpers/Mismatch.app/Contents/MacOS/Test")) == untouched)
+        try check("host runs after local repair", try Tool(Target(host).binary.path, []).message == "OK")
         let broken = root.appendingPathComponent("bad-script.command")
         try Data("#!/no/such/interpreter\nexit 1\n".utf8).write(to: broken)
         try reject("missing script interpreter") { _ = try fix(broken, .ultra) }
@@ -120,8 +144,8 @@ struct Tests {
         try check("mark synthetic app as downloaded", setxattr(app.path, "com.apple.quarantine", flag, flag.utf8.count, 0, 0) == 0)
         let existing = try Target(app)
         try fm.createDirectory(at: cache, withIntermediateDirectories: true)
-        try reject("Gatekeeper rejection stops Ultra+ on an app") {
-            _ = try fix(app, .ultraPlus, state: true, confirm: true)
+        try reject("Gatekeeper rejection stops Repair on an app") {
+            _ = try fix(app, .repair, state: true, confirm: true)
         }
         try existing.recheck()
         try check("failed approval leaves state and marker intact", try DownloadMarker.present(on: app) && fm.fileExists(atPath: cache.path))
@@ -136,8 +160,18 @@ struct Tests {
         let old = try Target(script)
         try Data("#!/bin/sh\necho CHANGED\n".utf8).write(to: script)
         try reject("target replaced after selection") { try old.recheck() }
-        try check("8 distinct stops with stable shortcuts", Level.allCases.count == 8 && Set(Level.allCases.map(\.key)).count == 8 &&
-                  Level.ultra.key == "4" && Level.ultraPlus.key == "5" && Level.ultraPlusPlus.key == "6")
+        try check("four graduated levels", Level.allCases == [.check, .permissions, .repair, .ultra] &&
+                  Level.allCases.map(\.key) == ["0","1","2","3"] && Level.recommended == .repair)
+        for bare in [false, true] {
+            for script in [false, true] {
+                let descriptions = Level.allCases.map { $0.actions(bare: bare, script: script) }
+                try check("each repair includes the previous repair’s actions", descriptions[2].starts(with: descriptions[1]) &&
+                          descriptions[3].starts(with: descriptions[2]) && Set(descriptions).count == 4)
+                try check("each action describes work", descriptions.joined().allSatisfy {
+                    ["Make ", "Check ", "Clear ", "Fix ", "Sign ", "Ask ", "Offer ", "Verify ", "Trace ", "Find ", "Repair ", "Recheck "].contains(where: $0.hasPrefix)
+                })
+            }
+        }
         let permFile = root.appendingPathComponent("Permissions")
         try fm.copyItem(at: source, to: permFile)
         let bytesBefore = try Data(contentsOf: permFile)
@@ -151,26 +185,27 @@ struct Tests {
         try check("check only diagnoses the missing bit", scanned.diagnostics?.warnings.contains(where: { $0.contains("Missing execute") }) == true)
         try check("no archive on read-only scan", scanned.changes.isEmpty && (try fm.contentsOfDirectory(atPath: repairDir.path).count) == beforeCheck)
         try reject("no resets in check mode") { _ = try fix(permFile, .check, state: true) }
-        try reject("permissions only never runs resets") { _ = try fix(permFile, .permissionsOnly, state: true) }
-        _ = try fix(permFile, .permissionsOnly)
+        try reject("permissions only never runs resets") { _ = try fix(permFile, .permissions, state: true) }
+        _ = try fix(permFile, .permissions)
         try check("permissions only keeps Finder info", getxattr(permFile.path, "com.apple.FinderInfo", nil, 0, 0, 0) == 32)
         try check("permissions only preserves signed bytes", try Data(contentsOf: permFile) == bytesBefore && fm.isExecutableFile(atPath: permFile.path))
         let bom = root.appendingPathComponent("Stray BOM")
         let dirty = Data("\u{FEFF}#!/bin/sh\r\nprintf 'CLEAN'\n#keep\r\n".utf8)
         try dirty.write(to: bom)
         let bomScan = try fix(bom, .check)
-        try check("check detects both header issues", bomScan.diagnostics?.warnings.filter { $0.contains("Ultra") }.count == 2)
-        let bomReport = try fix(bom, .ultraPlusPlus)
-        try check("Ultra++ removes BOM and CR from header only", try Data(contentsOf: bom) == Data("#!/bin/sh\nprintf 'CLEAN'\n#keep\r\n".utf8))
+        try check("check detects both header issues", bomScan.diagnostics?.warnings.filter { $0.contains("Repair") }.count == 2)
+        let bomReport = try fix(bom, .ultra)
+        try check("Ultra removes BOM and CR from header only", try Data(contentsOf: bom) == Data("#!/bin/sh\nprintf 'CLEAN'\n#keep\r\n".utf8))
         try check("original script archived byte for byte", try Data(contentsOf: bomReport.archive.appendingPathComponent(bom.lastPathComponent)) == dirty)
         try check("fixed script runs", try Tool(bom.path, []).message == "CLEAN")
         try check("checks run on repaired output", bomReport.diagnostics?.warnings.isEmpty == true)
         let interpreter = root.appendingPathComponent("EnvTest")
         try Data("#!/usr/bin/env auf_no_such_interpreter\n".utf8).write(to: interpreter)
         try check("checks the actual env command", try fix(interpreter, .check).diagnostics?.warnings.contains { $0.contains("auf_no_such_interpreter") } == true)
-        try reject("Ultra++ requires per-file quarantine confirmation") { _ = try fix(app, .ultraPlusPlus) }
+        let keptDownload = try fix(bin, .ultra)
+        try check("Ultra repairs a download with quarantine intact", try DownloadMarker.present(on: bin) && keptDownload.quarantined && keptDownload.diagnostics != nil)
         let quarantineBefore = try Target(bin)
-        try reject("Ultra++ refuses rejected downloads") { _ = try fix(bin, .ultraPlusPlus, confirm: true) }
+        try reject("Ultra refuses rejected downloads") { _ = try fix(bin, .ultra, confirm: true) }
         try quarantineBefore.recheck()
         try check("rejected download remains quarantined", try DownloadMarker.present(on: bin))
 
@@ -214,7 +249,7 @@ struct Tests {
         try check("detect wrong-architecture dylib", try fix(tree, .check).diagnostics?.warnings.contains { $0.contains("libLeaf") && $0.contains("slice") } == true)
         try fm.removeItem(at: leaf)
         try fm.copyItem(at: libraries.appendingPathComponent("libLeaf.dylib"), to: leaf)
-        let treeFixed = try fix(tree, .ultraPlusPlus)
+        let treeFixed = try fix(tree, .ultra)
         try check("two-hop resolution uses importer paths", treeFixed.diagnostics?.checks.contains { $0.contains("2 local libraries") } == true && treeFixed.diagnostics?.warnings.isEmpty == true)
         try check("repaired executable loads both libraries", try Tool(Target(tree).binary.path, []).status == 0)
 
@@ -241,7 +276,7 @@ struct Tests {
         try fm.createDirectory(at: otherVersion, withIntermediateDirectories: true)
         try check("never guesses between versions", try FrameworkLinks.inspect(orchard, repair: true).isEmpty && !fm.fileExists(atPath: current.path))
         try fm.removeItem(at: otherVersion)
-        let rebuilt = try fix(orchard, .ultraPlusPlus)
+        let rebuilt = try fix(orchard, .ultra)
         try check("checks both embedded executables after repair", rebuilt.diagnostics?.checks.contains("Checked 2 bundled helpers.") == true)
         try check("restored framework links point inside version A", try fm.destinationOfSymbolicLink(atPath: current.path) == "A"
                   && fm.destinationOfSymbolicLink(atPath: framework.appendingPathComponent("Fruit").path) == "Versions/Current/Fruit"
@@ -275,8 +310,8 @@ struct Tests {
         try check("parses two-object IPS, omits private details", history.contains("libPrivate.dylib") && !history.contains("PERSONAL-DATA"))
         let legacy = Data("Path: \(treeTarget.binary.path)\nIdentifier: xyz.k8i.Tree\nException Type: EXC_BAD_ACCESS (SIGSEGV)\n".utf8)
         try check("legacy crash report", CrashHistory.analyse(legacy, ips: false, target: treeTarget)?.contains("invalid memory") == true)
-        let postCrash = try fix(tree, .ultraPlusPlus)
-        try check("Ultra++ includes the matching crash without treating it as a current failure", postCrash.diagnostics?.history?.contains("libPrivate") == true && postCrash.diagnostics?.warnings.isEmpty == true)
+        let postCrash = try fix(tree, .ultra)
+        try check("Ultra includes the matching crash without treating it as a current failure", postCrash.diagnostics?.history?.contains("libPrivate") == true && postCrash.diagnostics?.warnings.isEmpty == true)
         // Supply a signed, notarised app. Only the temporary copy is marked or repaired.
         if let index = CommandLine.arguments.firstIndex(of: "--gatekeeper") {
             guard CommandLine.arguments.indices.contains(index + 1) else {
@@ -288,7 +323,7 @@ struct Tests {
             let baseline = root.appendingPathComponent("Ultra.app")
             // Use the same clean input for each level. An atomic swap can trigger a
             // delayed directory timestamp update on the previous level's output.
-            let advanced = root.appendingPathComponent("UltraPlusPlus.app")
+            let advanced = root.appendingPathComponent("Advanced.app")
             for file in [sample, baseline, advanced] {
                 try fm.copyItem(at: sourceApp.url, to: file)
             }
@@ -299,17 +334,37 @@ struct Tests {
             }
             let normal = try fix(baseline, .ultra)
             try check("ordinary Ultra keeps the download marker", normal.quarantined && (try DownloadMarker.present(on: baseline)))
-            let plus = try fix(sample, .ultraPlus, confirm: true)
-            let backup = plus.archive.appendingPathComponent(sample.lastPathComponent)
-            try check("Ultra+ clears an approved app's root marker", try !DownloadMarker.present(on: sample) && !plus.quarantined)
+            let approved = try fix(sample, .repair, confirm: true)
+            let backup = approved.archive.appendingPathComponent(sample.lastPathComponent)
+            try check("Repair clears an approved app's root marker", try !DownloadMarker.present(on: sample) && !approved.quarantined)
             try check("original copy keeps the marker", try DownloadMarker.present(on: backup))
             try check("embedded metadata stays intact", try DownloadMarker.present(on: nested))
             try check("developer signature is still valid", try Tool("/usr/bin/codesign", ["--verify","--strict","--deep",sample.path]).status == 0)
-            let deep = try fix(advanced, .ultraPlusPlus, confirm: true)
-            try check("Ultra++ reviews approved downloads and runs diagnostics", !deep.quarantined && deep.diagnostics != nil)
-            try check("Ultra++ preserves the original marker", try DownloadMarker.present(on: deep.archive.appendingPathComponent(advanced.lastPathComponent)))
-            try check("Ultra++ preserves the developer signature", try Tool("/usr/bin/codesign", ["--verify","--strict","--deep",advanced.path]).status == 0)
+            let deep = try fix(advanced, .ultra, confirm: true)
+            try check("Ultra reviews approved downloads and runs diagnostics", !deep.quarantined && deep.diagnostics != nil)
+            try check("Ultra preserves the original marker", try DownloadMarker.present(on: deep.archive.appendingPathComponent(advanced.lastPathComponent)))
+            try check("Ultra preserves the developer signature", try Tool("/usr/bin/codesign", ["--verify","--strict","--deep",advanced.path]).status == 0)
             try check("keeps the original developer identity", try Tool("/usr/bin/codesign", ["-d","-vv",advanced.path]).message.contains("Authority=Developer ID Application"))
+            let damaged = root.appendingPathComponent("Modified.app")
+            try fm.copyItem(at: sourceApp.url, to: damaged)
+            let added = damaged.appendingPathComponent("Contents/Resources/local-test.txt")
+            try fm.createDirectory(at: added.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("changed".utf8).write(to: added, options: .withoutOverwriting)
+            try check("mark modified copy", setxattr(damaged.path, marker, flag, flag.utf8.count, 0, 0) == 0)
+            let selected = try Target(damaged)
+            do {
+                _ = try fix(damaged, .ultra, confirm: true)
+                throw Problem("Expected a second confirmation for invalid developer code")
+            } catch let failure as InvalidDeveloperSignature {
+                try check("quarantine approval doesn’t authorise local signing", failure.item == damaged.lastPathComponent)
+            }
+            let retry = try Repair(target: selected.snapshotForReview(), level: .ultra, resetState: false,
+                                   resetPrivacy: false, confirmedLocalSigning: true, library: library).run()
+            let kept = retry.archive.appendingPathComponent(damaged.lastPathComponent)
+            try check("local signing keeps both markers", retry.quarantined && (try DownloadMarker.present(on: kept)))
+            try check("modified copy passes strict verification", try Tool("/usr/bin/codesign", ["--verify","--strict","--deep",retry.output.path]).status == 0)
+            try check("modified app signed locally", try Tool("/usr/bin/codesign", ["-dvv",retry.output.path]).message.contains("Signature=adhoc"))
+            try check("backup retains developer signature", try Tool("/usr/bin/codesign", ["-dvv",kept.path]).message.contains("Authority=Developer ID Application"))
             try sourceApp.recheck()
         }
         print("\(passed) checks passed")

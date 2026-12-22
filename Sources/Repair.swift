@@ -1,5 +1,11 @@
 import Foundation
 import Darwin
+import Security
+
+struct InvalidDeveloperSignature: LocalizedError {
+    let item: String
+    var errorDescription: String? { "The developer signature on \(item) failed verification." }
+}
 
 struct RepairReport {
     let output: URL
@@ -59,6 +65,7 @@ struct Repair {
     let resetState: Bool
     let resetPrivacy: Bool
     var confirmedQuarantineRemoval = false
+    var confirmedLocalSigning = false
     var library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library")
     private let fm = FileManager.default
 
@@ -72,19 +79,22 @@ struct Repair {
     func run() throws -> RepairReport {
         try target.recheck()
         if level == .check {
-            guard !resetState && !resetPrivacy && !confirmedQuarantineRemoval else { throw Problem("Check only can’t change files.") }
+            guard !resetState && !resetPrivacy && !confirmedQuarantineRemoval && !confirmedLocalSigning else { throw Problem("Choose Repair or Ultra to apply changes.") }
             return RepairReport(output: target.url, archive: store, inPlace: false, quarantined: false,
                                 changes: [], warnings: [], diagnostics: .inspect(target, library: library))
         }
-        guard target.correctName || level.isUltra || level == .permissionsOnly else {
+        guard target.correctName || level != .repair else {
             throw Problem("Info.plist points at the wrong executable. Ultra can set it to \(target.binary.lastPathComponent).")
         }
-        guard !(resetState || resetPrivacy) || (target.resetID != nil && level.resets) else {
+        guard !(resetState || resetPrivacy) || (target.resetID != nil && level.signs) else {
             throw Problem("There’s no safe bundle ID for a reset.")
         }
         let downloaded = try DownloadMarker.present(on: target.url)
-        let removing = level.reviewsDownload && downloaded
-        guard confirmedQuarantineRemoval == removing else {
+        guard !confirmedLocalSigning || (level.signs && !resetState && !resetPrivacy) else {
+            throw Problem("Local signing needs a signing mode and can’t include resets.")
+        }
+        let removing = confirmedQuarantineRemoval
+        guard !removing || (level.signs && downloaded && !confirmedLocalSigning) else {
             throw Problem("Review the file and confirm quarantine removal for this repair.")
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -104,7 +114,7 @@ struct Repair {
         guard try DownloadMarker.present(on: staged) == downloaded else {
             throw Problem("The copy’s download metadata changed. Original left alone.")
         }
-        let deep = level == .ultraPlusPlus
+        let deep = level == .ultra
         if deep && work.bundle {
             for framework in try FrameworkLinks.inspect(staged, repair: true) {
                 log.append("Rebuilt missing links in \(framework).")
@@ -112,24 +122,15 @@ struct Repair {
         }
         let files = try inventory(staged)
 
-        if level.isUltra {
-            if deep && work.bundle {
-                try BundleRepairs.repairEntry(staged, log: &log, warnings: &warnings)
-            } else if !work.correctName {
-                var dict = work.plist
-                dict["CFBundleExecutable"] = work.binary.lastPathComponent
-                try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0).write(to: work.infoFile)
-                log.append("Set CFBundleExecutable to \(work.binary.lastPathComponent).")
-            }
-            if case let .script(header) = Executable.read(work.binary) {
-                try BundleRepairs.fixHeader(header, at: work.binary, removeBOM: deep, log: &log)
-            }
+        if deep && work.bundle {
+            try BundleRepairs.repairEntry(staged, log: &log, warnings: &warnings)
+        }
+        if level.signs, case let .script(header) = Executable.read(work.binary) {
+            try BundleRepairs.fixHeader(header, at: work.binary, log: &log)
+        }
+        if deep {
             var notes = LaunchNotes()
             try notes.compatibility(work, recursive: false)
-            if !deep {
-                log += notes.checks
-                warnings += notes.warnings
-            }
         } else if !work.correctName {
             warnings.append("The executable name is still wrong. Ultra can fix it.")
         }
@@ -137,9 +138,10 @@ struct Repair {
         var attributesRemoved = 0, restored = 0
         var nested = [URL]()
         var bundleExecutables = Set<String>()
+        let inspectNested = deep || confirmedLocalSigning
         for (item, state) in files {
             // Finder metadata and resource forks are rejected by codesign (Apple QA1940).
-            for key in level.clearsMetadata ? ["com.apple.FinderInfo", "com.apple.ResourceFork"] : [] {
+            for key in level.signs ? ["com.apple.FinderInfo", "com.apple.ResourceFork"] : [] {
                 if getxattr(item.path, key, nil, 0, 0, XATTR_NOFOLLOW) < 0 {
                     if errno == ENOATTR || errno == ENOTSUP { continue }
                     throw Problem("Couldn’t read \(key) on \(item.lastPathComponent).")
@@ -147,9 +149,8 @@ struct Repair {
                 if removexattr(item.path, key, XATTR_NOFOLLOW) == 0 { attributesRemoved += 1 }
                 else { throw Problem("Couldn’t clear \(key) on \(item.lastPathComponent).") }
             }
-            guard level.permissions else { continue }
             if state.folder {
-                if level.isUltra, item != staged,
+                if inspectNested, item != staged,
                    ["app", "appex", "xpc", "framework"].contains(item.pathExtension.lowercased()) {
                     if deep && item.pathExtension.lowercased() != "framework" {
                         try BundleRepairs.repairEntry(item, log: &log, warnings: &warnings)
@@ -170,20 +171,21 @@ struct Repair {
             // Finder and FileManager can spell the same directory /var or /private/var.
             let main = state.st_dev == work.originalBinary.st_dev && state.st_ino == work.originalBinary.st_ino
             let helper = item.isHelperPath
-            guard main || helper || level.isUltra, let kind = Executable.read(item) else { continue }
+            guard main || helper || inspectNested, let kind = Executable.read(item) else { continue }
             var runnable = main
             switch kind {
             case .mach:
                 runnable = true
-                if level.isUltra && !main { nested.append(item) }
+                if inspectNested && !main { nested.append(item) }
             case .script(let header):
                 runnable = main || helper
                 if deep && !main && helper {
-                    try BundleRepairs.fixHeader(header, at: item, removeBOM: true, log: &log)
+                    try BundleRepairs.fixHeader(header, at: item, log: &log)
                     nested.append(item)
                 }
             case .library:
-                if level.isUltra && item.pathExtension == "dylib" { nested.append(item) }
+                if inspectNested && (item.pathExtension == "dylib" ||
+                    (confirmedLocalSigning && ["node", "so"].contains(item.pathExtension))) { nested.append(item) }
             }
             if runnable && state.st_mode & S_IXUSR == 0 {
                 guard chmod(item.path, state.st_mode & 0o777 | S_IXUSR) == 0 else {
@@ -192,26 +194,23 @@ struct Repair {
                 restored += 1
             }
         }
-        if level.clearsMetadata {
+        if level.signs {
             log.append(attributesRemoved == 0 ? "No signing metadata needed clearing." :
                 "Cleared \(attributesRemoved) signing-related extended attribute\(attributesRemoved == 1 ? "" : "s").")
         }
-        if level.permissions { log.append("Restored execute permission on \(restored) file\(restored == 1 ? "" : "s").") }
+        log.append("Restored execute permission on \(restored) file\(restored == 1 ? "" : "s").")
         if level.signs {
             var signed = 0
             for item in nested.sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) where !bundleExecutables.contains(item.path) {
-                if try signIfNeeded(item) { signed += 1 }
+                if try signIfNeeded(item, log: &log) { signed += 1 }
             }
-            if !work.bundle, case .script = Executable.read(staged) {
-                log.append("Standalone scripts don’t need a Mach-O signature.")
-            } else {
-                if try signIfNeeded(staged, deep: true) { signed += 1 }
+            if work.bundle || !work.script {
+                if try signIfNeeded(staged, deep: true, log: &log) { signed += 1 }
                 log.append(signed > 0 ? "Signed \(signed) item\(signed == 1 ? "" : "s") ad hoc and verified the result." : "Verified the existing signature.")
             }
         }
         if !fm.isExecutableFile(atPath: work.binary.path) {
-            if level.permissions { throw Problem("Execute permission is still missing. Check the volume’s permissions.") }
-            warnings.append("The executable still needs permission to run. Try Permissions.")
+            throw Problem("Execute permission is still missing. Check the volume’s permissions.")
         }
         guard try DownloadMarker.present(on: staged) == downloaded else {
             throw Problem("Download metadata changed. Original left alone.")
@@ -219,14 +218,14 @@ struct Repair {
         if removing {
             try clearApprovedDownload(at: staged)
             log.append("Gatekeeper accepted the repaired copy. Removed its quarantine marker.")
-        } else if level.reviewsDownload {
+        } else if deep && !downloaded {
             log.append("No quarantine marker on the selected item.")
         }
         let quarantined = try DownloadMarker.present(on: staged)
         guard quarantined == (downloaded && !removing) else {
             throw Problem("Couldn’t verify the download metadata. Original left alone.")
         }
-        if quarantined {
+        if quarantined && !deep {
             warnings.append("This download is quarantined. macOS may still ask you to approve it in Privacy & Security.")
         }
         try target.recheck()
@@ -299,16 +298,31 @@ struct Repair {
         return items
     }
 
-    private func signIfNeeded(_ item: URL, deep: Bool = false) throws -> Bool {
+    private func signIfNeeded(_ item: URL, deep: Bool = false, log: inout [String]) throws -> Bool {
         let verify = ["--verify", "--strict"] + (deep ? ["--deep"] : []) + [item.path]
         if try Tool("/usr/bin/codesign", verify).status == 0 { return false }
         let signature = try Tool("/usr/bin/codesign", ["-d", "-vv", item.path])
         var options = ["--force", "--sign", "-", "--timestamp=none"]
+        var entitlementsFile: URL?
+        defer { if let entitlementsFile { try? fm.removeItem(at: entitlementsFile) } }
         if signature.status == 0 {
-            guard signature.message.split(separator: "\n").contains("Signature=adhoc") else {
-                throw Problem("The developer signature on \(item.lastPathComponent) is invalid. Get a clean copy from the developer.")
+            if signature.message.split(separator: "\n").contains("Signature=adhoc") {
+                options += ["--preserve-metadata=identifier,entitlements,flags"]
+            } else {
+                guard confirmedLocalSigning else { throw InvalidDeveloperSignature(item: item.lastPathComponent) }
+                // A local identity can't claim the developer's team, Keychain groups or
+                // provisioned services. Keep sandbox settings and local capabilities.
+                let local = try localEntitlements(item)
+                if !local.isEmpty {
+                    let file = store.appendingPathComponent(UUID().uuidString + ".plist")
+                    try PropertyListSerialization.data(fromPropertyList: local, format: .xml, options: 0)
+                        .write(to: file, options: .withoutOverwriting)
+                    entitlementsFile = file
+                    options += ["--entitlements", file.path]
+                }
+                options += ["--preserve-metadata=identifier"]
+                log.append("Replaced the invalid developer signature on \(item.lastPathComponent) with a local signature.")
             }
-            options += ["--preserve-metadata=identifier,entitlements,flags"]
         } else if !signature.message.contains("not signed at all") {
             throw Problem("Can’t check \(item.lastPathComponent). \(signature.message.prefix(300))")
         }
@@ -317,6 +331,18 @@ struct Repair {
         let check = try Tool("/usr/bin/codesign", verify)
         guard check.status == 0 else { throw Problem("Verification failed. \(check.message.suffix(450))") }
         return true
+    }
+
+    private func localEntitlements(_ item: URL) throws -> [String: Any] {
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(item as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let fields = information as? [String: Any] else {
+            throw Problem("Can’t read signing settings on \(item.lastPathComponent).")
+        }
+        let entitlements = fields[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
+        return entitlements.filter { $0.key.hasPrefix("com.apple.security.") && $0.key != "com.apple.security.application-groups" }
     }
 
     private func moveState(_ id: String, into archive: URL, report: inout RepairReport) {

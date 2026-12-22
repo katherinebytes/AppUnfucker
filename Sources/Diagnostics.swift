@@ -24,7 +24,7 @@ struct LaunchNotes {
                 if try DownloadMarker.approved(target.url) {
                     notes.checks.append("Gatekeeper accepted this copy.")
                 } else {
-                    notes.warnings.append("Gatekeeper didn’t approve this download. Check the source and get a verified build.")
+                    notes.warnings.append("Gatekeeper didn’t approve this download. If you trust the copy, try opening it, then check Privacy & Security for Open Anyway.")
                 }
             }
         } catch { notes.warnings.append(error.localizedDescription) }
@@ -34,9 +34,9 @@ struct LaunchNotes {
                 if signature.status == 0 {
                     notes.checks.append("The code signature passed verification.")
                 } else if signature.message.contains("not signed at all") {
-                    notes.warnings.append("Unsigned code. Fucked can sign a local build ad hoc.")
+                    notes.warnings.append("Unsigned code. Repair can sign a local build ad hoc.")
                 } else {
-                    notes.warnings.append("Signature verification failed. Get a fresh copy if the developer signed this app.")
+                    notes.warnings.append("Signature verification failed. If you trust this copy, choose Repair or Ultra and review Sign Locally.")
                 }
             } catch { notes.warnings.append("Couldn’t verify the signature.") }
         }
@@ -46,7 +46,7 @@ struct LaunchNotes {
             notes.checkHelpers(target)
             do {
                 let links = try FrameworkLinks.inspect(target.url, repair: false)
-                if !links.isEmpty { notes.warnings.append("Missing framework links in \(links.joined(separator: ", ")). Ultra++ can rebuild these.") }
+                if !links.isEmpty { notes.warnings.append("Missing framework links in \(links.joined(separator: ", ")). Ultra can rebuild these.") }
             } catch { notes.warnings.append(error.localizedDescription) }
         }
         notes.history = CrashHistory.latest(for: original ?? target, library: library)
@@ -75,7 +75,7 @@ struct LaunchNotes {
             if !fm.isExecutableFile(atPath: item.path) { warnings.append("\(name) needs execute permission.") }
             switch image {
             case .script(let header):
-                if header.hasBOM || header.crlf { warnings.append("\(name) has a broken interpreter line. Ultra++ can fix it.") }
+                if header.hasBOM || header.crlf { warnings.append("\(name) has a broken interpreter line. Ultra can fix it.") }
                 if !fm.isExecutableFile(atPath: header.interpreter) { warnings.append("\(name) needs \(header.interpreter).") }
             case .mach:
                 guard let slice = image.preferredSlice else {
@@ -104,8 +104,8 @@ struct LaunchNotes {
         switch image {
         case .library: throw Problem("Choose the executable instead of its library.")
         case .script(let header):
-            if header.hasBOM { warnings.append("A UTF-8 byte order mark hides the interpreter line. Ultra++ can remove it.") }
-            if header.crlf { warnings.append("The interpreter line ends in a carriage return. Ultra can fix it.") }
+            if header.hasBOM { warnings.append("A UTF-8 byte order mark hides the interpreter line. Repair can remove it.") }
+            if header.crlf { warnings.append("The interpreter line ends in a carriage return. Repair can fix it.") }
             let fm = FileManager.default
             guard fm.isExecutableFile(atPath: header.interpreter) else {
                 throw Problem("The script needs \(header.interpreter). Install its interpreter first.")

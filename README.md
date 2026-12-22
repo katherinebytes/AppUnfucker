@@ -4,7 +4,7 @@
 
 [Download for Mac](https://github.com/katherinebytes/AppUnfucker/releases/latest/download/AppUnfucker-macOS-Universal.zip) · [appunfucker.k8i.xyz](https://appunfucker.k8i.xyz/)
 
-<img src="Resources/Window.png" width="399" alt="App Unfucker with the slider at REALLY Fucked">
+<img src="Resources/Window.png" width="399" alt="App Unfucker with the slider at Repair">
 
 ## Install
 
@@ -20,36 +20,36 @@ A binary that’s lost its execute bit might show up as a document in Finder. Us
 
 ## How fucked is it?
 
-Click **Recommended** under the slider or press **⌘3** for the usual signing and permissions fix. That’s where the slider starts. To see what’s wrong before changing anything, press **⌘0**.
-
-Drag the slider, use the arrow keys or open the Mode menu to pick a different level.
+Click a label, drag the slider or use the arrow keys. **Recommended** takes you back to **Repair**. The list under the slider updates for the app, executable or script you picked.
 
 | Level | What it does |
 | --- | --- |
-| Check only · ⌘0 | Checks the app and its helpers, follows library dependencies and looks for a matching crash report. |
-| Lightly Fucked · ⌘1 | Clears the [Finder info and resource forks](https://developer.apple.com/library/archive/qa/qa1940/_index.html) that can break signing. |
-| Permissions · ⌘P | Restores execute permission on the main file and recognised helpers. Leaves signatures and app data alone. |
-| Fucked · ⌘2 | Cleans up signing metadata, signs unsigned code ad hoc and repairs broken ad hoc signatures. Keeps valid signatures. |
-| REALLY Fucked · ⌘3 | Fixes signing and permissions together. You can also archive caches and saved windows, or reset privacy permissions. |
-| Ultra · ⌘4 | Adds CPU, macOS and library checks. Fixes the main executable name when there’s one possible match, repairs embedded code, checks script interpreters and updates Finder’s app list. |
-| Ultra+ · ⌘5 | Adds the option to remove quarantine from a trusted download after Gatekeeper approves the repaired copy. |
-| Ultra++ · ⌘6 | Runs Ultra+, repairs embedded app entries, missing framework links and broken script headers, then checks the result and looks up the last matching crash. |
+| Check · ⌘0 | Checks permissions, quarantine, signatures, compatibility, libraries and helpers. Looks for a matching crash report. |
+| Permissions · ⌘1 | Makes the main file and its helpers executable. Handy for “permission denied”. |
+| Repair · ⌘2 | Fixes permissions, clears [Finder info and resource forks](https://developer.apple.com/library/archive/qa/qa1940/_index.html), fixes script headers and signs unsigned or broken code. Asks before replacing a developer signature. |
+| Ultra · ⌘3 | Runs Repair, fixes app entries, embedded code, helper scripts and framework links, then registers the app with Finder. Checks the result and looks up the last crash. |
 
-Quit the app you’re fixing, click **Unfuck** and check the path and changes. Only do this with software you trust. Selecting a file doesn’t run it.
+Quit the app you’re fixing and click **Unfuck**. Check the path and the list of changes. In Repair and Ultra you can also archive caches and saved windows, reset privacy permissions or request quarantine removal for a trusted download. Tick the options you want.
 
-<img src="Resources/Ultra.png" width="399" alt="Ultra++ showing its repair list and keyboard shortcut">
+<img src="Resources/Ultra.png" width="399" alt="Ultra showing its repair list and keyboard shortcut">
 
-## What Ultra++ can fix
+## What Ultra can fix
 
-A framework can have all its files and still fail to load because the links to them went missing. If there’s one version and its name, executable and metadata agree, Ultra++ rebuilds those links. It also fixes stray UTF-8 byte order marks and Windows line endings on interpreter lines. The rest of the script stays as it was.
+A framework can have all its files and still fail to load because the links to them went missing. If there’s one version and its name, executable and metadata agree, Ultra rebuilds those links. It also fixes stray UTF-8 byte order marks and Windows line endings on interpreter lines. The rest of the script stays as it was.
 
-If the report says a library is missing, it’ll tell you which file needs it. An incompatible build, missing code or a broken developer signature usually means you need another copy.
+If the report says a library is missing, it’ll tell you which file needs it. An incompatible build or missing code usually means you need another copy.
 
-Check only and Ultra++ look for matching .ips and .crash files in `~/Library/Logs/DiagnosticReports`. Crash reports stay on your Mac. An old crash can still show up after you fix the problem. Check **Needs attention** for current issues.
+Check and Ultra look for matching .ips and .crash files in `~/Library/Logs/DiagnosticReports`. Crash reports stay on your Mac. An old crash can still show up after you fix the problem. Check **Needs attention** for current issues.
 
 ## Downloads
 
-In Ultra+ and Ultra++, **Repair & Remove Quarantine** applies to the selected item only. If Gatekeeper refuses the copy or the check fails, the original stays put and the resets don’t run. The backup keeps its quarantine marker. Files inside an app keep their own markers too.
+If the developer signature fails, **Repair** and **Ultra** give you a second choice. **Sign Locally** replaces the broken signatures on the app and its helpers, then checks the whole thing. Valid signatures stay put. You get a backup and it skips the resets.
+
+Only do this if you know why the signature broke and trust that exact copy. Anyone could’ve changed it. Local signing drops the developer’s hardened runtime flags and team identity. Things like Keychain access and updates can break.
+
+After **Sign Locally**, click **Launch App**. If macOS blocks it, check [Privacy & Security](https://support.apple.com/en-gb/guide/mac-help/mh40616/mac) for **Open Anyway**.
+
+**Remove quarantine after Gatekeeper approval** applies to the selected item. Gatekeeper checks the repaired copy before App Unfucker swaps it in. If the check fails, the repair stops. The backup keeps its quarantine marker. Local signing preserves quarantine.
 
 ## Undo
 
@@ -59,7 +59,7 @@ Archived caches and saved state are under `State` in the same folder, with paths
 
 ## Build
 
-With Xcode or the Command Line Tools installed, run `./Scripts/test.sh` and `./Scripts/build.sh`. Use `./Scripts/preview.sh` to test the eight window layouts. The app, universal zip and SHA-256 checksum go in `build/`.
+With Xcode or the Command Line Tools installed, run `./Scripts/test.sh` and `./Scripts/build.sh`. Use `./Scripts/preview.sh` to test the four window layouts. The app, universal zip and SHA-256 checksum go in `build/`.
 
 To test the approval path, run `./Scripts/test.sh --gatekeeper "/path/to/a notarised.app"`. The tests work on temporary copies.
 

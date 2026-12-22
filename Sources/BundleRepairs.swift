@@ -91,8 +91,8 @@ enum BundleRepairs {
         }
     }
 
-    static func fixHeader(_ header: ScriptHeader, at file: URL, removeBOM: Bool, log: inout [String]) throws {
-        guard header.crlf || (header.hasBOM && removeBOM) else { return }
+    static func fixHeader(_ header: ScriptHeader, at file: URL, log: inout [String]) throws {
+        guard header.crlf || header.hasBOM else { return }
         guard try attributes(file).st_size <= 32 * 1024 * 1024 else {
             throw Problem("The script is too large to safely rewrite its header.")
         }
@@ -102,7 +102,7 @@ enum BundleRepairs {
             guard newline > 0, data[newline - 1] == 13 else { throw Problem("The script header changed.") }
             data.remove(at: newline - 1)
         }
-        if header.hasBOM && removeBOM { data.removeFirst(3) }
+        if header.hasBOM { data.removeFirst(3) }
         // Leave the payload byte-for-byte intact, including CRLF in embedded data.
         try data.write(to: file)
         log.append("Fixed the interpreter line in \(file.lastPathComponent).")

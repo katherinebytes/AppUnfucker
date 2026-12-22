@@ -70,11 +70,12 @@ final class ModeSlider: NSSlider {
         }
     }
     override var isFlipped: Bool { true }
+    private let inset: CGFloat = 22
     func position(_ level: Level) -> CGFloat {
-        12 + CGFloat(level.rawValue) * (bounds.width - 24) / CGFloat(Self.last)
+        inset + CGFloat(level.rawValue) * (bounds.width - 2 * inset) / CGFloat(Self.last)
     }
     func level(at x: CGFloat) -> Level {
-        let index = Int(((x - 12) * CGFloat(Self.last) / (bounds.width - 24)).rounded())
+        let index = Int(((x - inset) * CGFloat(Self.last) / (bounds.width - 2 * inset)).rounded())
         return Level(rawValue: max(0, min(Self.last, index)))!
     }
     override func draw(_ rect: NSRect) {
@@ -82,13 +83,13 @@ final class ModeSlider: NSSlider {
         let track = NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: bounds.width, height: 7), xRadius: 3.5, yRadius: 3.5)
         NSColor(hex: 0x525d62).setFill()
         track.fill()
-        let colour = current == .ultraPlusPlus ? 0xff657c : current == .ultraPlus ? 0x00c7bb : (current.isUltra ? 0xb966fa : 0x387cf1)
+        let colour = current == .ultra ? 0xb966fa : 0x387cf1
         NSColor(hex: colour).setFill()
         NSBezierPath(roundedRect: NSRect(x: 0, y: 10, width: x, height: 7), xRadius: 3.5, yRadius: 3.5).fill()
         for item in Level.allCases {
             let tick = position(item)
             let standard = item == .recommended
-            let radius: CGFloat = standard ? 2.5 : 1.5
+            let radius: CGFloat = 2.5
             (standard ? Recommendation.tint : NSColor.white.withAlphaComponent(0.64)).setFill()
             NSBezierPath(ovalIn: .init(x: tick-radius, y: 13.5-radius, width: radius*2, height: radius*2)).fill()
         }
@@ -101,12 +102,7 @@ final class ModeSlider: NSSlider {
     }
     override func mouseDragged(with event: NSEvent) {
         let x = convert(event.locationInWindow, from: nil).x
-        let value = level(at: x)
-        if value == .ultraPlusPlus && event.modifierFlags.contains(.option) {
-            change?(event.modifierFlags.contains(.shift) ? .ultraPlus : .ultra)
-        } else {
-            change?(value)
-        }
+        change?(level(at: x))
     }
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
@@ -151,14 +147,15 @@ final class Recommendation: NSButton {
 }
 
 final class RepairView: NSView {
-    static let size = NSSize(width: 399, height: 273)
-    let slider = ModeSlider(frame: .init(x: 18.5, y: 52.5, width: 362, height: 25))
-    let pick = ActionButton(frame: .init(x: 191.5, y: 225.5, width: 100.5, height: 28.5))
-    let repair = ActionButton(frame: .init(x: 301, y: 225.5, width: 79.5, height: 28.5))
+    static let size = NSSize(width: 399, height: 290)
+    let slider = ModeSlider(frame: .init(x: 18.5, y: 69.5, width: 362, height: 25))
+    let pick = ActionButton(frame: .init(x: 191.5, y: 242.5, width: 100.5, height: 28.5))
+    let repair = ActionButton(frame: .init(x: 301, y: 242.5, width: 79.5, height: 28.5))
     let traffic = [Light(10.5, 0xf56352, "×", "Close"), Light(37.5, 0xffbf1b, "−", "Minimise"), Light(64.5, 0x51c50c, "+", "Zoom")]
     var handleFiles: (([URL]) -> Void)?
     var heading = NSTextField()
     var rows = [NSTextField]()
+    private(set) var stops = [NSButton]()
     let recommendation = Recommendation()
     var tips = [NSTextField]()
     private(set) var purpose = NSTextField()
@@ -187,26 +184,35 @@ final class RepairView: NSView {
         slider.minValue = 0
         slider.maxValue = Double(Level.allCases.count - 1)
         slider.setAccessibilityLabel("Repair level")
-        slider.toolTip = "Drag or use the arrow keys. The Mode menu lists all eight levels."
+        slider.toolTip = "Click a level, drag the slider or use the arrow keys."
         addSubview(slider)
+        for level in Level.allCases {
+            let stop = NSButton(title: level.title, target: self, action: #selector(selectStop(_:)))
+            stop.tag = level.rawValue
+            stop.isBordered = false
+            let centre = slider.frame.minX + slider.position(level)
+            let width = min(96, 2 * min(centre, bounds.width - centre))
+            stop.frame = NSRect(x: centre - width / 2, y: 46, width: width, height: 23)
+            stops.append(stop)
+            addSubview(stop)
+        }
         let standard = Level.recommended
         let centre = slider.frame.minX + slider.position(standard)
         recommendation.frame = NSRect(x: centre - 52, y: slider.frame.maxY, width: 104, height: 22)
         recommendation.isBordered = false
         recommendation.title = "Recommended"
-        recommendation.toolTip = "\(standard.purpose) (\(standard.shortcut))"
         recommendation.setAccessibilityLabel("Select recommended level, \(standard.title)")
         recommendation.target = self
         recommendation.action = #selector(selectRecommended)
         addSubview(recommendation)
-        purpose = label("", 18.5, 103, 318, 15.5, 0xe4eaec, .semibold)
-        selection = label("", 260, 105.5, 124, 12.5, 0xb6c4c8, .medium)
+        purpose = label("", 18.5, 120, 318, 15.5, 0xe4eaec, .semibold)
+        selection = label("", 260, 122.5, 124, 12.5, 0xb6c4c8, .medium)
         selection.alignment = .right
         for i in 0..<9 {
-            rows.append(label("", 18.5, 126 + CGFloat(i)*18.5, 366, 13.75, 0xffffff))
+            rows.append(label("", 18.5, 143 + CGFloat(i)*18.5, 366, 13.75, 0xffffff))
         }
         for i in 0..<3 {
-            tips.append(label("", 18.5, 209 + CGFloat(i)*15.5, 172, 12.1, 0xafbbbe, .medium))
+            tips.append(label("", 18.5, 226 + CGFloat(i)*15.5, 172, 12.1, 0xafbbbe, .medium))
         }
         pick.title = "Open App"
         repair.title = "Unfuck"
@@ -232,10 +238,22 @@ final class RepairView: NSView {
         addSubview(label)
         return label
     }
-    func update(_ level: Level, bare: Bool = false, script: Bool = false) {
+    func update(_ level: Level, bare: Bool = false, script: Bool = false, downloaded: Bool = false) {
         slider.current = level
-        purpose.stringValue = level.purpose
-        selection.stringValue = "\(level.title)  \(level.shortcut)"
+        for (choice, stop) in zip(Level.allCases, stops) {
+            let selected = choice == level
+            let colour = selected ? 0xffffff : 0xaab8bc
+            stop.attributedTitle = NSAttributedString(string: choice.title, attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: selected ? .bold : .medium),
+                .foregroundColor: NSColor(hex: colour)
+            ])
+            let description = choice.purpose(bare: bare, script: script)
+            stop.toolTip = "\(description) (\(choice.shortcut))"
+            stop.setAccessibilityLabel(choice.title + ", " + description)
+            if choice == .recommended { recommendation.toolTip = stop.toolTip }
+        }
+        purpose.stringValue = level.purpose(bare: bare, script: script)
+        selection.stringValue = level.shortcut
         selection.sizeToFit()
         selection.frame.origin.x = slider.frame.maxX + 2 - selection.frame.width
         purpose.frame.size.width = selection.frame.minX - purpose.frame.minX - 6
@@ -247,9 +265,9 @@ final class RepairView: NSView {
             row.stringValue = "–  " + actions[index]
             row.textColor = NSColor(hex: level == .check ? 0x9fcdff : colours[index])
         }
-        let extra = CGFloat(max(0, actions.count - 4)) * 18.5
+        let extra = CGFloat(actions.count - 4) * 18.5
         panelSize.height = Self.size.height + extra
-        let tip = bare && level == .really ? "Standalone files have no app state to reset." : level.tip
+        let tip = level.tip(bare: bare, downloaded: downloaded)
         var words = tip.split(separator: " ")[...]
         var lines = [String]()
         let font = tips[0].font!
@@ -267,13 +285,13 @@ final class RepairView: NSView {
             line.isHidden = i >= lines.count
             if !line.isHidden {
                 line.stringValue = lines[i]
-                line.frame.origin.y = 208 + extra + CGFloat(3 - lines.count + i) * 15.5
+                line.frame.origin.y = 225 + extra + CGFloat(3 - lines.count + i) * 15.5
             }
         }
         repair.title = level == .check ? "Check" : "Unfuck"
         repair.setAccessibilityLabel(repair.title)
-        repair.toolTip = level == .check ? "Check this file without changing it (⌘Return)" : "Review the changes first (⌘Return)"
-        for button in [pick, repair] { button.frame.origin.y = 225.5 + extra }
+        repair.toolTip = level == .check ? "Run launch checks (⌘Return)" : "Review the changes first (⌘Return)"
+        for button in [pick, repair] { button.frame.origin.y = 242.5 + extra }
         resizePanel()
     }
     private func resizePanel() {
@@ -285,6 +303,9 @@ final class RepairView: NSView {
         } else if window == nil { setFrameSize(size) }
         bounds = .init(origin: .zero, size: panelSize)
         needsDisplay = true
+    }
+    @objc private func selectStop(_ sender: NSButton) {
+        if let level = Level(rawValue: sender.tag) { slider.change?(level) }
     }
     @objc private func selectRecommended() { slider.change?(.recommended) }
     @objc private func windowAction(_ sender: NSButton) {

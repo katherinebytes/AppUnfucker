@@ -84,8 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle:"Select All", action:#selector(NSText.selectAll(_:)), keyEquivalent:"a")
         add(modes)
         for level in Level.allCases {
-            let suffix = level == .recommended ? " (Recommended)" : ""
-            action(modes, level.title + " — " + level.purpose + suffix, #selector(changeMode(_:)), level.key)
+            action(modes, level.title, #selector(changeMode(_:)), level.key)
             modes.items.last?.tag = level.rawValue
         }
         let help = NSMenu(title: "Help")
@@ -109,8 +108,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !busy, window.attachedSheet == nil else { return }
         mode = level
         runItem?.title = level == .check ? "Check Launch…" : "Unfuck…"
-        panel.update(mode, bare: target?.bundle == false, script: target?.script == true)
-        for item in modes.items { item.state = item.tag == mode.rawValue ? .on : .off }
+        let bare = target?.bundle == false, script = target?.script == true
+        for item in modes.items {
+            guard let choice = Level(rawValue: item.tag) else { continue }
+            let suffix = choice == .recommended ? " (Recommended)" : ""
+            item.title = choice.title + " — " + choice.purpose(bare: bare, script: script) + suffix
+            item.state = choice == level ? .on : .off
+        }
+        let downloaded = target.flatMap { try? DownloadMarker.present(on: $0.url) } ?? false
+        panel.update(level, bare: bare, script: script, downloaded: downloaded)
     }
     func application(_ sender: NSApplication, open urls: [URL]) { receive(urls) }
 
@@ -161,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func resetAllowed(_ t: Target) -> Bool {
-        guard let id = t.resetID, mode.resets else { return false }
+        guard let id = t.resetID, mode.signs else { return false }
         let paths = NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)
         return !paths.contains { link in
             let url = link.resolvingSymlinksInPath()
@@ -185,53 +191,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let alert = NSAlert()
         alert.messageText = "\(mode.title) — \(t.url.lastPathComponent)"
         let selected = mode
-        let removing: Bool
-        do { removing = try selected.reviewsDownload && DownloadMarker.present(on: t.url) }
+        let downloaded: Bool
+        do { downloaded = try selected.signs && DownloadMarker.present(on: t.url) }
         catch { self.error(error.localizedDescription); return }
-        var notes = [t.url.path]
-        if removing {
-            alert.alertStyle = .warning
-            notes.append("Only confirm if you trust this download. \(selected.title) clears quarantine on this item only after Gatekeeper approves the repaired copy. If approval fails, the original stays put and no resets run.")
-        } else if selected.reviewsDownload {
-            notes.append("This file has no quarantine marker. Only repair software you trust.")
-        } else {
-            notes.append("Only continue if you trust this file. Quarantine stays in place.")
-        }
-        let lines = selected.actions(bare: !t.bundle, script: t.script, includeOptions: false)
-        notes.append(lines.map { "•  " + $0 }.joined(separator: "\n"))
-        if mode.isUltra && !t.correctName { notes.append("Set the main executable to \(t.binary.lastPathComponent).") }
-        notes.append(plan.archiveOriginal ? "The original goes in File → Show Repairs in Finder." : "The original will stay here. You’ll get a separate repaired copy.")
+        alert.informativeText = t.url.path
+        let lines = selected.actions(bare: !t.bundle, script: t.script)
+        var notes = [lines.map { "•  " + $0 }.joined(separator: "\n")]
+        if selected == .ultra && !t.correctName { notes.append("Set the main executable to \(t.binary.lastPathComponent).") }
+        notes.append(plan.archiveOriginal ? "Find the original in File → Show Repairs in Finder." : "Find the repaired copy in File → Show Repairs in Finder.")
         let reset = plan.archiveOriginal && resetAllowed(t)
-        let state = NSButton(checkboxWithTitle:"Move saved state and caches to the backup", target:nil, action:nil)
-        let privacy = NSButton(checkboxWithTitle:"Reset privacy permissions (can’t be undone)", target:nil, action:nil)
-        var options: NSStackView?
+        let state = NSButton(checkboxWithTitle:"Archive caches and saved windows", target:nil, action:nil)
+        let privacy = NSButton(checkboxWithTitle:"Reset privacy permissions permanently", target:nil, action:nil)
+        let quarantine = NSButton(checkboxWithTitle:"Remove quarantine after Gatekeeper approval", target:nil, action:nil)
+        var controls = [NSButton]()
         if let id = t.resetID, reset {
-            notes.append("These resets affect \(id) for your account.")
-            let stack = NSStackView(views: [state, privacy])
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 6
-            state.state = .on
-            privacy.state = .off
-            stack.frame.size = stack.fittingSize
-            options = stack
-        } else if t.bundle && mode.resets {
-            notes.append("Skipping resets. This needs a unique app ID and an in-place repair.")
+            notes.append("Optional resets apply to \(id) for your account.")
+            controls += [state, privacy]
         }
-        alert.informativeText = notes.removeFirst()
-        alert.accessoryView = reviewView(notes.joined(separator:"\n\n"), options: options)
-        let confirm = alert.addButton(withTitle:removing ? "Repair & Remove Quarantine" : "Unfuck")
+        if downloaded {
+            alert.alertStyle = .warning
+            notes.append("Choose quarantine removal for a trusted download. Gatekeeper must approve the repaired copy for that option to succeed.")
+            controls.append(quarantine)
+        }
+        for control in controls { control.state = .off }
+        let options = NSStackView(views: controls)
+        options.orientation = .vertical
+        options.alignment = .leading
+        options.spacing = 6
+        options.frame.size = options.fittingSize
+        alert.accessoryView = reviewView(notes.joined(separator:"\n\n"), options: controls.isEmpty ? nil : options)
+        let confirm = alert.addButton(withTitle:"Unfuck")
         let cancel = alert.addButton(withTitle:"Cancel")
         cancel.keyEquivalent = "\u{1b}"
-        if removing {
-            confirm.hasDestructiveAction = true
+        if downloaded {
             confirm.keyEquivalent = ""
             alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
         }
         alert.beginSheetModal(for: window) { [weak self] result in
             guard result == .alertFirstButtonReturn, let self else { return }
             let repair = Repair(target:t, level:selected, resetState:reset && state.state == .on,
-                                resetPrivacy:reset && privacy.state == .on, confirmedQuarantineRemoval:removing)
+                                resetPrivacy:reset && privacy.state == .on, confirmedQuarantineRemoval:downloaded && quarantine.state == .on)
             DispatchQueue.main.async { self.start(repair) }
         }
     }
@@ -241,7 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let progress = NSAlert()
         let checking = plan.level == .check
         progress.messageText = "\(checking ? "Checking" : "Repairing") \(plan.target.url.lastPathComponent)…"
-        progress.informativeText = checking ? "Reading local launch requirements and crash reports. No files will change." :
+        progress.informativeText = checking ? "Checking launch requirements and reading local crash reports." :
             "Working on a copy. The original stays in place until the checks pass."
         let spinner = NSProgressIndicator(frame:.init(x:0,y:0,width:220,height:12))
         spinner.style = .bar
@@ -253,7 +252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try plan.run() }
             let failureNotes: LaunchNotes?
-            if case .failure = result, plan.level == .ultraPlusPlus, (try? plan.target.recheck()) != nil {
+            if case .failure(let error) = result, !(error is InvalidDeveloperSignature),
+               plan.level == .ultra, (try? plan.target.recheck()) != nil {
                 failureNotes = .inspect(plan.target, library: plan.library)
             } else { failureNotes = nil }
             DispatchQueue.main.async {
@@ -261,23 +261,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.busy = false
                 switch result {
                 case .failure(let failure):
-                    if let notes = failureNotes {
+                    if let invalid = failure as? InvalidDeveloperSignature {
+                        self.reviewLocalSigning(plan, invalid: invalid)
+                    } else if let notes = failureNotes {
                         self.showChecks(notes, title: "Repair stopped", message: failure.localizedDescription)
                     } else { self.error(failure.localizedDescription) }
                 case .success(var report):
                     if checking, let notes = report.diagnostics {
-                        self.showChecks(notes, title: "Launch check", message: "\(report.output.lastPathComponent) · No files changed")
+                        self.showChecks(notes, title: "Launch check", message: "\(report.output.lastPathComponent) · Launch report")
                         return
                     }
-                    if plan.level.isUltra, plan.target.bundle {
+                    if plan.level == .ultra, plan.target.bundle {
                         let code = LSRegisterURL(report.output as CFURL, true)
                         if code == noErr { report.changes.append("Refreshed Finder registration.") }
                         else { report.warnings.append("Finder registration failed (\(code)).") }
                     }
                     self.target = try? Target(report.output)
                     self.panel.heading.toolTip = report.output.path
+                    self.select(plan.level)
                     self.done(report, level: plan.level)
                 }
+            }
+        }
+    }
+
+    private func reviewLocalSigning(_ plan: Repair, invalid: InvalidDeveloperSignature) {
+        let target: Target
+        do { target = try plan.target.snapshotForReview() }
+        catch { self.error(error.localizedDescription); return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Sign \(target.url.lastPathComponent) locally?"
+        alert.informativeText = """
+        \(invalid.localizedDescription) The file may have been modified. Continue only if you trust this exact copy.
+
+        This replaces failed signatures, including those on helpers. A local signature can’t prove who made the app. It drops the developer’s hardened runtime flags and may break Keychain access or updates.
+
+        The backup includes the original file. Local signing preserves quarantine and app data.
+        """
+        alert.accessoryView = reportView(target.url.path)
+        let sign = alert.addButton(withTitle: "Sign Locally")
+        sign.hasDestructiveAction = true
+        sign.keyEquivalent = ""
+        let cancel = alert.addButton(withTitle: "Cancel")
+        cancel.keyEquivalent = "\u{1b}"
+        alert.window.defaultButtonCell = cancel.cell as? NSButtonCell
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            DispatchQueue.main.async {
+                if let id = target.id, !NSRunningApplication.runningApplications(withBundleIdentifier: id).isEmpty {
+                    self.error("Quit \(target.url.lastPathComponent) first.")
+                    return
+                }
+                self.start(Repair(target: target, level: plan.level, resetState: false, resetPrivacy: false,
+                                  confirmedLocalSigning: true, library: plan.library))
             }
         }
     }
@@ -313,7 +350,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         DispatchQueue.main.async {
                             guard let self else { return }
                             let message = "\(err.localizedDescription) (\((err as NSError).domain) \(err._code))"
-                            if level == .ultraPlusPlus, let notes = result.diagnostics {
+                            if result.quarantined {
+                                let blocked = NSAlert()
+                                blocked.messageText = "macOS couldn’t launch the app"
+                                blocked.informativeText = message + "\n\nIf macOS blocked a download you trust, check Privacy & Security for Open Anyway."
+                                blocked.addButton(withTitle: "Done")
+                                blocked.addButton(withTitle: "Privacy & Security…")
+                                blocked.beginSheetModal(for: self.window) { response in
+                                    if response == .alertSecondButtonReturn { self.privacy() }
+                                }
+                            } else if level == .ultra, let notes = result.diagnostics {
                                 self.showChecks(notes, title: "macOS couldn’t launch the app", message: message)
                             } else { self.error(message) }
                         }
